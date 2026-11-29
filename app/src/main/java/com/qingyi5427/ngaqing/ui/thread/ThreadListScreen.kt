@@ -1,5 +1,7 @@
 package com.qingyi5427.ngaqing.ui.thread
 
+import android.widget.Toast
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
@@ -140,6 +142,14 @@ fun ThreadListScreen(
     onShowBoards: (() -> Unit)? = null
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
+    val context = LocalContext.current
+    val refreshError = (state as? ThreadUiState.Success)?.refreshError
+    LaunchedEffect(refreshError) {
+        if (refreshError != null) {
+            Toast.makeText(context, refreshError, Toast.LENGTH_SHORT).show()
+            viewModel.dismissRefreshError()
+        }
+    }
     val blockedUsers by root.blacklistUsers.collectAsStateWithLifecycle(emptySet())
     val blockedKeywords by root.blacklistKeywords.collectAsStateWithLifecycle(emptySet())
     val subBoards by viewModel.subBoards.collectAsStateWithLifecycle()
@@ -175,27 +185,25 @@ fun ThreadListScreen(
 
     LaunchedEffect(listState) {
         snapshotFlow {
-            listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1
-        }.distinctUntilChanged().collect { last ->
+            (listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1) to isRefreshing
+        }.distinctUntilChanged().collect { (last, refreshing) ->
             val info = listState.layoutInfo
             val total = info.totalItemsCount
             val visible = info.visibleItemsInfo.size
-            if (total > 0 && visible < total && last >= total - 5) {
+            if (!refreshing && total > 0 && visible < total && last >= total - 5) {
                 viewModel.loadMore()
             }
         }
     }
 
     LaunchedEffect(listState) {
-        snapshotFlow { listState.isScrollInProgress }
+        snapshotFlow {
+            if (listState.isScrollInProgress) null
+            else listState.firstVisibleItemIndex to listState.firstVisibleItemScrollOffset
+        }
             .distinctUntilChanged()
-            .collect { scrolling ->
-                if (!scrolling) {
-                    viewModel.saveScrollPosition(
-                        listState.firstVisibleItemIndex,
-                        listState.firstVisibleItemScrollOffset
-                    )
-                }
+            .collect { position ->
+                if (position != null) viewModel.saveScrollPosition(position.first, position.second)
             }
     }
 
@@ -295,7 +303,6 @@ fun ThreadListScreen(
                             leadingIcon = { Icon(Icons.Filled.Refresh, null) },
                             onClick = {
                                 topMenuOpen = false
-                                viewModel.setHeaderHiddenFraction(0f)
                                 viewModel.refresh()
                             })
                         DropdownMenuItem(text = { Text("返回") },
@@ -348,10 +355,7 @@ fun ThreadListScreen(
                 }
             PullToRefreshBox(
                 isRefreshing = isRefreshing,
-                onRefresh = {
-                    viewModel.setHeaderHiddenFraction(0f)
-                    viewModel.refresh()
-                },
+                onRefresh = viewModel::refresh,
                 modifier = Modifier.testTag("thread-list-viewport")
             ) {
                 val loadedAlpha = rememberLoadedContentAlpha(state is ThreadUiState.Success)
@@ -392,6 +396,8 @@ fun ThreadListScreen(
                                         )
                                     }
                                 }
+                                // Stable IDs keep the currently visible topic and pixel offset
+                                // during a head refresh, even if the user scrolled while it ran.
                                 items(filtered, key = { it.tid }, contentType = { "thread-row" }) { thread ->
                                     ThreadRow(
                                         thread,

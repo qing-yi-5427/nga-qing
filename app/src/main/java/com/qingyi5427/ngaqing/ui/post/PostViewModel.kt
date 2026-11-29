@@ -61,6 +61,14 @@ sealed interface FavoriteFolderUiState {
 
 internal data class ReadingPosition(val page: Int, val floor: Int)
 
+internal fun replyUnavailableReason(state: PostUiState, cacheOnly: Boolean): String? = when {
+    cacheOnly -> "缓存模式下可以编辑草稿，联网后发送"
+    state is PostUiState.Loading -> "主题正在加载，草稿仍可编辑"
+    state !is PostUiState.Success || state.posts.firstOrNull()?.fid.isNullOrBlank() ->
+        "暂时无法发送，草稿仍可编辑"
+    else -> null
+}
+
 internal fun restoreReadingPosition(
     savedFloor: Int?,
     savedPage: Int?,
@@ -395,13 +403,14 @@ class PostViewModel @Inject constructor(
 
     /** 发表回复；有目标楼层时使用 NGA 标准 reply/quote 参数。 */
     fun reply(content: String) {
-        if (_replying.value || cacheOnly || _draftFeedback.value == DraftFeedback.Loading ||
+        if (_replying.value || _draftFeedback.value == DraftFeedback.Loading ||
             _draftFeedback.value == DraftFeedback.RestoreFailed) return
-        val cur = _uiState.value as? PostUiState.Success ?: return
-        val fid = cur.posts.firstOrNull()?.fid ?: run {
-            _replyResult.value = "无法获取版块 ID，暂时不能回复"
+        val state = _uiState.value
+        replyUnavailableReason(state, cacheOnly)?.let { reason ->
+            _replyResult.value = reason
             return
         }
+        val fid = (state as PostUiState.Success).posts.first().fid
         val text = content.trim()
         if (text.isBlank()) {
             _replyResult.value = "回复内容不能为空"

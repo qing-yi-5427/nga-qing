@@ -67,10 +67,10 @@ object Routes {
             "高级发帖"
         )
 
-    fun webReplyRoute(domain: String, tid: String, pid: String? = null): String =
+    fun webReplyRoute(domain: String, fid: String, tid: String, pid: String? = null, quote: Boolean = false): String =
         webEditorRoute(
-            "https://$domain/post.php?action=${if (pid.isNullOrBlank()) "reply" else "quote"}" +
-                "&tid=${Uri.encode(tid)}" + if (pid.isNullOrBlank()) "" else "&pid=${Uri.encode(pid)}",
+            "https://$domain/post.php?action=${if (quote && !pid.isNullOrBlank()) "quote" else "reply"}" +
+                "&fid=${Uri.encode(fid)}&tid=${Uri.encode(tid)}" + if (pid.isNullOrBlank()) "" else "&pid=${Uri.encode(pid)}",
             "高级回复"
         )
 }

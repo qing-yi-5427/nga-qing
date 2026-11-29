@@ -11,6 +11,7 @@ import android.widget.Toast
 import android.content.Context
 import android.view.accessibility.AccessibilityManager
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
@@ -18,8 +19,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.gestures.rememberTransformableState
-import androidx.compose.foundation.gestures.transformable
+import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -91,6 +91,8 @@ import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.BottomSheetDefaults
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -99,6 +101,8 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.derivedStateOf
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.runtime.structuralEqualityPolicy
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -112,7 +116,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.MotionDurationScale
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -122,6 +128,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalClipboardManager
@@ -141,6 +148,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.toSize
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
@@ -156,6 +164,9 @@ import com.qingyi5427.ngaqing.data.local.ReadingDockMode
 import com.qingyi5427.ngaqing.data.remote.NgaInterceptor
 import com.qingyi5427.ngaqing.ui.Routes
 import com.qingyi5427.ngaqing.ui.compose.DraftFeedback
+import com.qingyi5427.ngaqing.ui.web.ADVANCED_REPLY_DRAFT
+import com.qingyi5427.ngaqing.ui.web.RESUME_NATIVE_REPLY
+import com.qingyi5427.ngaqing.ui.web.advancedReplyHandoff
 import com.qingyi5427.ngaqing.ui.NgaMotion
 import com.qingyi5427.ngaqing.ui.loadedSurfaceFade
 import com.qingyi5427.ngaqing.ui.rememberLoadedContentAlpha
@@ -171,6 +182,7 @@ import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.Job
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -250,6 +262,16 @@ private fun PostScreenContent(
     }
 
     var replyOpen by rememberSaveable { mutableStateOf(viewModel.openDraftOnEntry) }
+    val replyNavState = remember(nav, viewModel.tid) { nav.currentBackStackEntry?.savedStateHandle }
+    LaunchedEffect(replyNavState) {
+        val state = replyNavState ?: return@LaunchedEffect
+        state.getStateFlow(RESUME_NATIVE_REPLY, false).collect { resume ->
+            if (resume) {
+                state[RESUME_NATIVE_REPLY] = false
+                replyOpen = true
+            }
+        }
+    }
     var confirmClearReplyDraft by remember(replyOpen, replyTarget) { mutableStateOf(false) }
     var menuOpen by remember { mutableStateOf(false) }
     var dockHasFocus by remember { mutableStateOf(false) }
@@ -273,6 +295,19 @@ private fun PostScreenContent(
         favoriteFolderUiState !is FavoriteFolderUiState.Closed || dockPressed ||
         viewerUrl.value != null || imeVisible || dockHasFocus || touchExploration
     val readingState = if (webFallback.value) null else s as? PostUiState.Success
+    val openingPost = readingState?.posts?.firstOrNull()?.takeIf { it.lou == 0 }
+    val topicTitle = openingPost?.subject.orEmpty().ifBlank { subject }
+    var openingTitleBottom by remember(viewModel.tid, openingPost?.renderKey()) { mutableStateOf<Float?>(null) }
+    var readingViewportTop by remember(viewModel.tid) { mutableStateOf<Float?>(null) }
+    val openingRow = if (readingState?.fromCache == true) 1 else 0
+    val titleInToolbar by remember(viewModel.tid, openingPost?.renderKey(), openingRow) {
+        derivedStateOf {
+            val bottom = openingTitleBottom
+            val viewportTop = readingViewportTop
+            openingPost == null || listState.firstVisibleItemIndex > openingRow ||
+                (bottom != null && viewportTop != null && bottom <= viewportTop)
+        }
+    }
     // A long opening floor shares the outer list so offscreen blocks stay unmeasured.
     val openingBodyChunks = remember(readingState) {
         val state = readingState ?: return@remember emptyList()
@@ -563,14 +598,6 @@ private fun PostScreenContent(
                     Icon(Icons.Filled.Menu, contentDescription = "打开版块导航",
                         modifier = Modifier.size(20.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
-                Text(
-                    "${boardName?.takeIf(String::isNotBlank) ?: "社区讨论"} / 正在阅读",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f).padding(start = 8.dp)
-                )
             } else {
                 Row(
                     Modifier.clickable { nav.popBackStack() }.heightIn(min = 48.dp),
@@ -583,8 +610,22 @@ private fun PostScreenContent(
                         color = MaterialTheme.colorScheme.primary,
                         style = MaterialTheme.typography.labelLarge)
                 }
-                Spacer(Modifier.weight(1f))
             }
+            val toolbarTitle = if (titleInToolbar) topicTitle.ifBlank { boardName.orEmpty() }
+                else if (onShowBoards != null && layoutPolicy.readerTwoPane) boardName.orEmpty() else ""
+            val toolbarTitleAlpha = remember(toolbarTitle) { Animatable(0.78f) }
+            LaunchedEffect(toolbarTitleAlpha) {
+                toolbarTitleAlpha.animateTo(1f, tween(NgaMotion.StateMillis))
+            }
+            Text(
+                toolbarTitle,
+                style = MaterialTheme.typography.labelLarge,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f).padding(start = 8.dp)
+                    .graphicsLayer { alpha = toolbarTitleAlpha.value }
+            )
             if (onToggleFocus != null && layoutPolicy.readerTwoPane) {
                 Surface(onClick = onToggleFocus, shape = RoundedCornerShape(18.dp),
                     color = MaterialTheme.colorScheme.primaryContainer,
@@ -756,6 +797,7 @@ private fun PostScreenContent(
                         Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surface)
                             .loadedSurfaceFade(loadedAlpha, MaterialTheme.colorScheme.surface)
                             .nestedScroll(dockState.nestedScrollConnection)
+                            .onGloballyPositioned { readingViewportTop = it.positionInWindow().y }
                             .testTag("post-reading-list"),
                         state = listState,
                         contentPadding = PaddingValues(bottom = 128.dp)
@@ -792,7 +834,8 @@ private fun PostScreenContent(
                                 renderData = cur.renderData[post.renderKey()],
                                 mediumReading = mediumReading,
                                 readingTextScale = readingTextScale,
-                                boardName = boardName,
+                                topicTitle = topicTitle,
+                                onTitleBottomChanged = { openingTitleBottom = it },
                                 isFirstReply = post.pid == firstReplyPid,
                                 replyCount = (totalRows - 1).coerceAtLeast(0),
                                 partBody = openingBlocks,
@@ -1051,6 +1094,11 @@ private fun PostScreenContent(
     // 可展开的回复编辑器：为键盘、长文本和后续引用/图片工具栏预留空间。
     if (replyOpen) {
         val editorReady = draftFeedback != DraftFeedback.Loading && draftFeedback != DraftFeedback.RestoreFailed
+        val configuration = LocalConfiguration.current
+        val compactReplySheet = layoutPolicy.compactHeight || configuration.screenHeightDp < 520 ||
+            (configuration.screenWidthDp < 600 && configuration.screenHeightDp < 720)
+        val replyUnavailable = replyUnavailableReason(s, viewModel.cacheOnly)
+        val replyForumId = (s as? PostUiState.Success)?.posts?.firstOrNull()?.fid.orEmpty()
         ModalBottomSheet(
             onDismissRequest = {
                 if (!replying) {
@@ -1058,12 +1106,16 @@ private fun PostScreenContent(
                     replyOpen = false
                 }
             },
-            containerColor = MaterialTheme.colorScheme.surface
+            containerColor = MaterialTheme.colorScheme.surface,
+            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = compactReplySheet),
+            dragHandle = if (compactReplySheet) null else ({ BottomSheetDefaults.DragHandle() })
         ) {
+            val replyImeVisible = imeVisible || WindowInsets.ime.getBottom(LocalDensity.current) > 0
+            val compactTyping = compactReplySheet && replyImeVisible
             Column(
                 Modifier.fillMaxWidth().navigationBarsPadding().imePadding()
-                    .verticalScroll(rememberScrollState())
-                    .padding(start = 20.dp, end = 20.dp, bottom = 20.dp)
+                    .padding(horizontal = if (compactReplySheet) 12.dp else 20.dp)
+                    .padding(bottom = if (compactTyping) 4.dp else 12.dp)
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(
@@ -1071,11 +1123,12 @@ private fun PostScreenContent(
                             if (it.quote) "引用 #${it.floor} · ${formatAuthorName(it.author)}"
                             else "回复 #${it.floor} · ${formatAuthorName(it.author)}"
                         } ?: "回复帖子",
-                        style = MaterialTheme.typography.titleLarge,
+                        style = if (compactReplySheet) MaterialTheme.typography.titleMedium
+                            else MaterialTheme.typography.titleLarge,
+                        modifier = Modifier.weight(1f),
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
-                    Spacer(Modifier.weight(1f))
                     TextButton(onClick = {
                         viewModel.flushReplyDraft()
                         replyOpen = false
@@ -1084,7 +1137,7 @@ private fun PostScreenContent(
                     }
                     TextButton(
                         onClick = { viewModel.reply(savedDraft) },
-                        enabled = editorReady && !replying && savedDraft.isNotBlank()
+                        enabled = editorReady && !replying && savedDraft.isNotBlank() && replyUnavailable == null
                     ) {
                         if (replying) {
                             CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
@@ -1093,7 +1146,8 @@ private fun PostScreenContent(
                         }
                     }
                 }
-                if (editorReady && !replying && savedDraft.isNotBlank()) {
+                Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState())) {
+                if (!compactTyping && editorReady && !replying && savedDraft.isNotBlank()) {
                     TextButton(onClick = { confirmClearReplyDraft = true }) { Text("清空此草稿") }
                 }
                 OutlinedTextField(
@@ -1101,28 +1155,41 @@ private fun PostScreenContent(
                     onValueChange = { viewModel.saveDraft(it) },
                     enabled = editorReady && !replying,
                     placeholder = { Text("写下你的回复……") },
-                    minLines = 5,
-                    maxLines = 10,
-                    modifier = Modifier.fillMaxWidth()
+                    minLines = if (compactReplySheet || replyImeVisible) 2 else 5,
+                    maxLines = if (compactTyping) 4 else 10,
+                    modifier = Modifier.fillMaxWidth().testTag("native-reply-field")
                 )
+                if (!compactTyping) {
                 TextButton(
                     onClick = {
                         viewModel.flushReplyDraft()
+                        replyNavState?.apply {
+                            remove<android.os.Bundle>(ADVANCED_REPLY_DRAFT)
+                            if (savedDraft.isNotBlank()) {
+                                this[ADVANCED_REPLY_DRAFT] = advancedReplyHandoff(
+                                    replyForumId, viewModel.tid, replyTarget?.pid, replyTarget?.quote == true, savedDraft
+                                )
+                            }
+                        }
                         replyOpen = false
                         nav.navigate(
                             Routes.webReplyRoute(
                                 ngaDomain,
+                                replyForumId,
                                 viewModel.tid,
-                                replyTarget?.pid
+                                replyTarget?.pid,
+                                quote = replyTarget?.quote == true
                             )
                         )
                     },
                     modifier = Modifier.align(Alignment.End),
-                    enabled = editorReady && !replying
+                    enabled = editorReady && !replying && replyForumId.isNotBlank()
                 ) {
                     Text("图片、附件与高级格式")
                 }
-                Text(
+                }
+                if (!compactTyping || draftFeedback == DraftFeedback.SaveFailed ||
+                    draftFeedback == DraftFeedback.RestoreFailed) Text(
                     draftFeedback.label,
                     style = MaterialTheme.typography.bodySmall,
                     color = if (draftFeedback == DraftFeedback.SaveFailed ||
@@ -1130,12 +1197,17 @@ private fun PostScreenContent(
                         else MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(top = 10.dp)
                 )
+                if (replyUnavailable != null && editorReady && savedDraft.isNotBlank()) {
+                    Text(replyUnavailable, style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
                 if (draftFeedback == DraftFeedback.SaveFailed) {
                     TextButton(onClick = viewModel::flushReplyDraft) {
                         Text("重试保存")
                     }
                 } else if (draftFeedback == DraftFeedback.RestoreFailed) {
                     TextButton(onClick = viewModel::retryReplyDraft) { Text("重试读取") }
+                }
                 }
             }
         }
@@ -1269,7 +1341,8 @@ private fun PostCard(
     renderData: PostRenderData?,
     mediumReading: Boolean,
     readingTextScale: Float,
-    boardName: String?,
+    topicTitle: String,
+    onTitleBottomChanged: (Float) -> Unit,
     isFirstReply: Boolean,
     replyCount: Int,
     partBody: List<PostBlock>?,
@@ -1314,21 +1387,12 @@ private fun PostCard(
             )
     ) {
         if (showStart) {
-        if (mainBody) {
-            Row(verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(boardName?.takeIf(String::isNotBlank) ?: "社区讨论",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.primary,
-                    fontWeight = FontWeight.SemiBold)
-                Box(Modifier.size(5.dp).background(MaterialTheme.colorScheme.primary, CircleShape))
-                Text("COMMUNITY & IDEAS", style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.primary,
-                    fontWeight = FontWeight.SemiBold)
-            }
-            Spacer(Modifier.height(if (mediumReading) 18.dp else 13.dp))
+        if (mainBody && topicTitle.isNotBlank()) {
             Text(
-                post.subject.ifBlank { "（无标题）" },
+                topicTitle,
+                modifier = Modifier.onGloballyPositioned {
+                    onTitleBottomChanged(it.positionInWindow().y + it.size.height)
+                },
                 style = MaterialTheme.typography.headlineLarge.copy(
                     fontSize = (if (mediumReading) 32.sp else 26.sp) * readingTextScale,
                     lineHeight = (if (mediumReading) 45.sp else 36.sp) * readingTextScale,
@@ -2070,38 +2134,87 @@ private fun WebPageView(url: String) {
  * 全屏图片查看器：双指缩放、单指拖拽、双击放大/还原、未缩放时单击关闭。
  */
 @Composable
-private fun ZoomableImageOverlay(url: String, onClose: () -> Unit) {
-    var scale by remember { mutableFloatStateOf(1f) }
-    var offset by remember { mutableStateOf(Offset.Zero) }
+internal fun ZoomableImageOverlay(url: String, onClose: () -> Unit) {
+    val scope = rememberCoroutineScope()
+    val latestClose by rememberUpdatedState(onClose)
+    var scale by remember(url) { mutableFloatStateOf(1f) }
+    var offset by remember(url) { mutableStateOf(Offset.Zero) }
+    var viewport by remember { mutableStateOf(Size.Zero) }
+    var imageSize by remember(url) { mutableStateOf(Size.Zero) }
+    var zoomJob by remember(url) { mutableStateOf<Job?>(null) }
+    var zoomTarget by remember(url) { mutableFloatStateOf(1f) }
 
-    BoxWithConstraints(
+    fun boundOffset(candidate: Offset, atScale: Float): Offset {
+        if (viewport.isEmpty() || imageSize.isEmpty() || atScale == 1f) return Offset.Zero
+        val fit = minOf(viewport.width / imageSize.width, viewport.height / imageSize.height)
+        val limitX = ((imageSize.width * fit * atScale - viewport.width) / 2f).coerceAtLeast(0f)
+        val limitY = ((imageSize.height * fit * atScale - viewport.height) / 2f).coerceAtLeast(0f)
+        return Offset(candidate.x.coerceIn(-limitX, limitX), candidate.y.coerceIn(-limitY, limitY))
+    }
+
+    fun zoomOffset(anchor: Offset, from: Offset, ratio: Float): Offset {
+        val local = anchor - Offset(viewport.width / 2f, viewport.height / 2f)
+        return local + (from - local) * ratio
+    }
+
+    LaunchedEffect(viewport, imageSize) {
+        zoomJob?.cancel()
+        offset = boundOffset(offset, scale)
+    }
+
+    Box(
         Modifier
             .fillMaxSize()
             .background(Color.Black)
-            .pointerInput(Unit) {
+            .clipToBounds()
+            .onSizeChanged { viewport = it.toSize() }
+            .pointerInput(url) {
                 detectTapGestures(
-                    onDoubleTap = {
-                        scale = if (scale > 1.5f) 1f else 3f
-                        offset = Offset.Zero
+                    onDoubleTap = { tap ->
+                        if (imageSize.isEmpty()) return@detectTapGestures
+                        val currentTarget = if (zoomJob?.isActive == true) zoomTarget else scale
+                        zoomJob?.cancel()
+                        val startScale = scale
+                        val startOffset = boundOffset(offset, startScale)
+                        val targetScale = if (currentTarget > 1.05f) 1f else 3f
+                        zoomTarget = targetScale
+                        fun applyScale(value: Float) {
+                            offset = boundOffset(zoomOffset(tap, startOffset, value / startScale), value)
+                            scale = value
+                        }
+                        if (scope.coroutineContext[MotionDurationScale]?.scaleFactor == 0f) {
+                            applyScale(targetScale)
+                        } else {
+                            zoomJob = scope.launch {
+                                Animatable(startScale).animateTo(targetScale, tween(NgaMotion.StateMillis)) {
+                                    applyScale(value)
+                                }
+                            }
+                        }
                     },
-                    onTap = { if (scale <= 1.05f) onClose() }
+                    onTap = { if (scale <= 1.05f && zoomJob?.isActive != true) latestClose() }
                 )
             }
+            .pointerInput(url) {
+                detectTransformGestures { centroid, pan, zoom, _ ->
+                    if (!imageSize.isEmpty()) {
+                        zoomJob?.cancel()
+                        val targetScale = (scale * zoom).coerceIn(1f, 5f)
+                        val anchored = zoomOffset(centroid, boundOffset(offset, scale), targetScale / scale)
+                        offset = boundOffset(anchored + pan, targetScale)
+                        scale = targetScale
+                    }
+                }
+            }
     ) {
-        val density = LocalDensity.current
-        val containerW = with(density) { maxWidth.toPx() }
-        val containerH = with(density) { maxHeight.toPx() }
-
-        val transformState = rememberTransformableState { zoom, pan, _ ->
-            val newScale = (scale * zoom).coerceIn(1f, 5f)
-            offset = offset + pan
-            scale = newScale
-        }
-
         AsyncImage(
             model = url,
             contentDescription = null,
             contentScale = ContentScale.Fit,
+            onSuccess = { state ->
+                val size = state.painter.intrinsicSize
+                if (size.width.isFinite() && size.height.isFinite() && !size.isEmpty()) imageSize = size
+            },
             modifier = Modifier
                 .fillMaxSize()
                 .graphicsLayer {
@@ -2110,7 +2223,6 @@ private fun ZoomableImageOverlay(url: String, onClose: () -> Unit) {
                     translationX = offset.x
                     translationY = offset.y
                 }
-                .transformable(transformState)
         )
 
         IconButton(

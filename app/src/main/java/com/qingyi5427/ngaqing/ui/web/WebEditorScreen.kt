@@ -1,8 +1,12 @@
 package com.qingyi5427.ngaqing.ui.web
 
 import android.app.Activity
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Intent
 import android.net.Uri
+import android.os.Bundle
+import android.os.PersistableBundle
 import android.webkit.CookieManager
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
@@ -39,6 +43,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
@@ -47,6 +52,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -67,10 +73,21 @@ fun WebEditorScreen(
     viewModel: WebEditorViewModel = hiltViewModel()
 ) {
     val cookiesReady by viewModel.cookiesReady.collectAsStateWithLifecycle()
+    val context = LocalContext.current
+    val draftSource = remember(nav) { nav.previousBackStackEntry?.savedStateHandle }
+    val nativeReply = remember(viewModel) {
+        viewModel.replyTarget?.handedOffDraft(draftSource?.get<Bundle>(ADVANCED_REPLY_DRAFT))
+    }
+    val draftScript = remember(viewModel, nativeReply) {
+        nativeReply?.let { body -> viewModel.replyTarget?.let { replyDraftPrefillScript(it, body) } }
+    }
+    var replyFormState by remember(viewModel) { mutableStateOf(ReplyFormState.Waiting) }
     var webView by remember { mutableStateOf<WebView?>(null) }
     var fileCallback by remember { mutableStateOf<ValueCallback<Array<Uri>>?>(null) }
     var pageLoading by remember { mutableStateOf(true) }
     var pageError by remember { mutableStateOf(false) }
+    var pageVersion by remember { mutableStateOf(0) }
+    var prefillStarted by remember { mutableStateOf(-1) }
     val filePicker = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
         val selected = if (result.resultCode == Activity.RESULT_OK) {
             WebChromeClient.FileChooserParams.parseResult(result.resultCode, result.data)
@@ -81,9 +98,34 @@ fun WebEditorScreen(
 
     fun goBack() {
         val web = webView
-        if (web?.canGoBack() == true) web.goBack() else nav.popBackStack()
+        if (web?.canGoBack() == true) web.goBack() else {
+            draftSource?.remove<Bundle>(ADVANCED_REPLY_DRAFT)
+            nav.popBackStack()
+        }
     }
     BackHandler(onBack = ::goBack)
+
+    fun reloadPage() {
+        pageError = false
+        pageLoading = true
+        webView?.reload()
+    }
+
+    fun prefill(view: WebView, version: Int, remaining: Int) {
+        if (view !== webView || version != pageVersion || replyFormState != ReplyFormState.Waiting ||
+            viewModel.replyTarget?.matches(view.url) != true || draftScript == null) return
+        view.evaluateJavascript(draftScript) { result ->
+            if (view !== webView || pageVersion != version || replyFormState != ReplyFormState.Waiting) return@evaluateJavascript
+            when (result) {
+                "\"done\"" -> replyFormState = ReplyFormState.Inserted
+                "\"edited\"" -> replyFormState = ReplyFormState.Edited
+                "\"waiting\"" -> if (remaining > 0) {
+                    view.postDelayed({ prefill(view, version, remaining - 1) }, 250)
+                } else replyFormState = ReplyFormState.Unavailable
+                else -> replyFormState = ReplyFormState.Unavailable
+            }
+        }
+    }
 
     Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)
         .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
@@ -96,11 +138,7 @@ fun WebEditorScreen(
                 }
             },
             actions = {
-                IconButton(onClick = {
-                    pageError = false
-                    pageLoading = true
-                    webView?.reload()
-                }, enabled = cookiesReady && webView != null) {
+                IconButton(onClick = ::reloadPage, enabled = cookiesReady && webView != null) {
                     Icon(Icons.Filled.Refresh, contentDescription = "刷新网页编辑器")
                 }
             }
@@ -120,12 +158,32 @@ fun WebEditorScreen(
                     !cookiesReady -> "同步账号中"
                     pageError -> "连接失败"
                     pageLoading -> "加载中"
+                    replyFormState == ReplyFormState.Unavailable -> "回复框不可用"
                     else -> "已连接"
                 },
                 style = MaterialTheme.typography.labelMedium,
                 maxLines = 2,
                 color = if (pageError) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary
             )
+        }
+        if (nativeReply != null &&
+            (pageError || replyFormState == ReplyFormState.Edited || replyFormState == ReplyFormState.Unavailable)) {
+            Row(Modifier.padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                if (replyFormState == ReplyFormState.Unavailable && !pageError) {
+                    TextButton(onClick = ::reloadPage) { Text("重试") }
+                }
+                TextButton(onClick = {
+                    draftSource?.remove<Bundle>(ADVANCED_REPLY_DRAFT)
+                    if (nav.popBackStack()) draftSource?.set(RESUME_NATIVE_REPLY, true)
+                }) { Text("返回原生续写") }
+                TextButton(onClick = {
+                    val clip = ClipData.newPlainText("回复草稿", nativeReply)
+                    clip.description.extras = PersistableBundle().apply {
+                        putBoolean("android.content.extra.IS_SENSITIVE", true)
+                    }
+                    context.getSystemService(ClipboardManager::class.java)?.setPrimaryClip(clip)
+                }) { Text("复制本地草稿") }
+            }
         }
         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
         if (!cookiesReady) {
@@ -154,12 +212,22 @@ fun WebEditorScreen(
                         CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
                         webViewClient = object : WebViewClient() {
                             override fun onPageStarted(view: WebView?, url: String?, favicon: android.graphics.Bitmap?) {
+                                pageVersion++
+                                replyFormState = ReplyFormState.Waiting
                                 pageLoading = true
                                 pageError = false
                             }
 
                             override fun onPageFinished(view: WebView?, url: String?) {
                                 pageLoading = false
+                                if (view != null && prefillStarted != pageVersion && nativeReply != null && !pageError) {
+                                    prefillStarted = pageVersion
+                                    if (viewModel.replyTarget?.matches(url) == true) {
+                                        prefill(view, pageVersion, remaining = 16)
+                                    } else {
+                                        replyFormState = ReplyFormState.Unavailable
+                                    }
+                                }
                             }
 
                             override fun onReceivedError(
@@ -227,12 +295,16 @@ fun WebEditorScreen(
 
     DisposableEffect(Unit) {
         onDispose {
+            val old = webView
+            webView = null
             fileCallback?.onReceiveValue(null)
-            webView?.stopLoading()
-            webView?.destroy()
+            old?.stopLoading()
+            old?.destroy()
         }
     }
 }
+
+private enum class ReplyFormState { Waiting, Inserted, Edited, Unavailable }
 
 /** Shared by the live WebView error path and its offline render test. */
 @Composable

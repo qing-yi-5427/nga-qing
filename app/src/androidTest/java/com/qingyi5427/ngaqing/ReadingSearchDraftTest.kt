@@ -42,6 +42,8 @@ import com.qingyi5427.ngaqing.ui.post.readingPageForVisibleIndex
 import com.qingyi5427.ngaqing.ui.search.SearchUiState
 import com.qingyi5427.ngaqing.ui.search.SearchViewModel
 import com.qingyi5427.ngaqing.ui.search.matchBoards
+import com.qingyi5427.ngaqing.ui.thread.ThreadListViewModel
+import com.qingyi5427.ngaqing.ui.thread.ThreadUiState
 import java.io.File
 import java.io.ByteArrayOutputStream
 import java.util.UUID
@@ -49,6 +51,7 @@ import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -79,6 +82,59 @@ import retrofit2.Retrofit
 /** Synthetic responses and isolated local stores. No network or existing user data. */
 @RunWith(AndroidJUnit4::class)
 class ReadingSearchDraftTest {
+    @Test
+    fun boardRefreshKeepsLoadedPagesAndReconcilesBoundaryOnNextLoad() = runBlocking {
+        val phase = AtomicInteger(0)
+        val requestedPages = CopyOnWriteArrayList<Int>()
+        withFixture({ url ->
+            val requested = url.queryParameter("page")?.toInt() ?: error("Missing page")
+            requestedPages += requested
+            fun page(first: String, second: String) =
+                FixtureResponse(threads(first, second).replace("\"__ROWS\":4", "\"__ROWS\":6"))
+            when (phase.get()) {
+                0 -> if (requested == 1) page("1", "2") else page("3", "4")
+                1 -> page("2", "8")
+                2 -> FixtureResponse(SERVICE_ERROR, statusCode = 403)
+                3 -> if (requested == 2) page("4", "5") else page("6", "7")
+                else -> page("10", "11")
+            }
+        }) { repo, _, _ ->
+            val vm = onMain { ThreadListViewModel(repo, SavedStateHandle(mapOf("fid" to "12"))) }
+            suspend fun success(predicate: (ThreadUiState.Success) -> Boolean) =
+                withTimeout(8_000) {
+                    vm.uiState.first { it is ThreadUiState.Success && predicate(it) }
+                } as ThreadUiState.Success
+            val initial = success { it.page == 1 }
+            assertEquals(3, initial.totalPages)
+            onMain { vm.loadMore() }
+            assertEquals(listOf("1", "2", "3", "4"), success { it.page == 2 }.threads.map { it.tid })
+
+            phase.set(1)
+            onMain { vm.refresh() }
+            val refreshed = success { state -> state.threads.any { it.tid == "8" } }
+            assertEquals(listOf("2", "8", "1", "3", "4"), refreshed.threads.map { it.tid })
+            assertEquals(2, refreshed.page)
+            assertEquals(listOf(1, 2, 1), requestedPages.toList())
+
+            phase.set(2)
+            onMain { vm.refresh() }
+            val offline = success { it.refreshError != null }
+            assertEquals(refreshed.threads, offline.threads)
+            assertEquals(2, offline.page)
+            assertFalse(offline.fromCache)
+
+            phase.set(3)
+            onMain { vm.dismissRefreshError(); vm.loadMore() }
+            val appended = success { it.page == 3 }
+            assertEquals(listOf("2", "8", "1", "3", "4", "5", "6", "7"), appended.threads.map { it.tid })
+            assertEquals(listOf(2, 3), requestedPages.takeLast(2))
+
+            phase.set(4)
+            onMain { vm.setRecommendedOnly(true) }
+            assertEquals(listOf("10", "11"), success { it.recommendedOnly && it.page == 1 }.threads.map { it.tid })
+        }
+    }
+
     @Test
     fun searchScopePaginationAndLocalBoardMatches() = runBlocking {
         val failed = AtomicBoolean(true)

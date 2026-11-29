@@ -17,7 +17,6 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.CancellationException
 import javax.inject.Inject
 
 sealed interface ThreadUiState {
@@ -31,7 +30,9 @@ sealed interface ThreadUiState {
         val recommendedOnly: Boolean,
         val fromCache: Boolean = false,
         val isLoadingMore: Boolean = false,  // 是否正在加载下一页
-        val loadError: String? = null        // 加载下一页时的瞬时错误
+        val loadError: String? = null,       // 加载下一页时的瞬时错误
+        val refreshError: String? = null,
+        val pageSize: Int = 30
     ) : ThreadUiState
     data class Error(val raw: String, val msg: String) : ThreadUiState
 }
@@ -84,6 +85,7 @@ class ThreadListViewModel @Inject constructor(
     val uiState: StateFlow<ThreadUiState> = _uiState.asStateFlow()
     private var fetchJob: Job? = null
     private var fetchGeneration = 0L
+    private var reconcileBoundaryAfterRefresh = false
     private var session: RequestPreferences? = null
     private var favoriteBusy = false
 
@@ -97,17 +99,29 @@ class ThreadListViewModel @Inject constructor(
     }
 
     /** 加载第一页并清空已累积的列表（进入版块、切换只看楼主时调用）。 */
-    fun loadInitial(showLoading: Boolean = true) {
-        fetchJob?.cancel()
-        fetchGeneration++
+    fun loadInitial() {
         _page.value = 1
-        _isRefreshing.value = !showLoading
-        if (showLoading) _threads.value = emptyList()
-        if (showLoading) _uiState.value = ThreadUiState.Loading else _isRefreshing.value = true
+        _totalPages.value = 1
+        _isRefreshing.value = false
+        _threads.value = emptyList()
+        _uiState.value = ThreadUiState.Loading
+        reconcileBoundaryAfterRefresh = false
         fetch(1, null)
     }
 
-    fun refresh() = loadInitial(showLoading = false)
+    fun refresh() {
+        if (_isRefreshing.value) return
+        val state = _uiState.value
+        if (state is ThreadUiState.Error) {
+            loadInitial()
+            return
+        }
+        val current = state as? ThreadUiState.Success ?: return
+        _isRefreshing.value = true
+        val retained = current.copy(isLoadingMore = false, refreshError = null)
+        _uiState.value = retained
+        fetch(1, retained, refreshing = true)
+    }
 
     /** 追加加载下一页（列表滚到底部时调用）。 */
     fun loadMore() {
@@ -119,26 +133,49 @@ class ThreadListViewModel @Inject constructor(
         fetch(cur.page + 1, cur)
     }
 
-    private fun fetch(page: Int, base: ThreadUiState.Success?) {
+    private fun fetch(page: Int, base: ThreadUiState.Success?, refreshing: Boolean = false) {
         fetchJob?.cancel()
         val generation = ++fetchGeneration
         val authorId = _onlyAuthor.value
         val recommendedOnly = _recommendedOnly.value
         val sortByPostDate = _sort.value == ThreadSort.POST_DATE
+        val boundaryPage = base?.page?.takeIf { !refreshing && reconcileBoundaryAfterRefresh }
         fetchJob = viewModelScope.launch {
-            val result = try {
-                repo.getThreads(
+            val owner = repo.captureSession()
+            suspend fun request(requestedPage: Int) = repo.getThreads(
                 fid = fid,
                 stid = stid,
-                page = page,
+                page = requestedPage,
                 authorId = authorId,
                 recommendedOnly = recommendedOnly,
                 sortByPostDate = sortByPostDate
-                )
-            } catch (e: CancellationException) {
-                throw e
-            }
+            )
+            // New or deleted first-page rows can move the next unseen topics
+            // into the old final page. Recheck only that boundary on demand.
+            val boundary = boundaryPage?.let { request(it) }
             if (generation != fetchGeneration) return@launch
+            if (!repo.isSessionCurrent(owner)) {
+                loadInitial()
+                return@launch
+            }
+            if (boundary != null && (boundary.error != null || boundary.fromCache) && base != null) {
+                _uiState.value = base.copy(
+                    isLoadingMore = false,
+                    loadError = boundary.error ?: "网络不可用，重试以继续加载"
+                )
+                return@launch
+            }
+            val result = request(page)
+            if (generation != fetchGeneration) return@launch
+            if (!repo.isSessionCurrent(owner)) {
+                loadInitial()
+                return@launch
+            }
+            if (refreshing && base != null && (result.error != null || result.fromCache)) {
+                _uiState.value = base.copy(refreshError = "刷新失败，已保留当前主题")
+                _isRefreshing.value = false
+                return@launch
+            }
             if (result.error != null) {
                 _isRefreshing.value = false
                 if (page == 1) {
@@ -152,23 +189,32 @@ class ThreadListViewModel @Inject constructor(
                 }
                 return@launch
             }
-            val tp = if (result.totalRows > 0) ((result.totalRows + 29) / 30).coerceAtLeast(1) else 1
-            val combined = (if (page == 1) result.threads else (base?.threads.orEmpty() + result.threads))
+            val loadedPage = if (refreshing) base?.page ?: page else page
+            val pageSize = result.pageSize.takeIf { it > 0 } ?: base?.pageSize ?: 30
+            val tp = ((result.totalRows + pageSize.toLong() - 1) / pageSize).toInt()
+                .coerceAtLeast(loadedPage)
+            // The fresh first page has current metadata. Keep displaced topics and
+            // all loaded later pages available to readers already scrolled into them.
+            val combined = (if (page == 1) result.threads + base?.threads.orEmpty()
+                else base?.threads.orEmpty() + boundary?.threads.orEmpty() + result.threads)
                 .distinctBy { it.tid }
             _threads.value = combined
             if (page == 1) _subBoards.value = result.subBoards
-            _page.value = page
+            _page.value = loadedPage
             _totalPages.value = tp
             _uiState.value = ThreadUiState.Success(
                 threads = combined,
                 subBoards = if (page == 1) result.subBoards else base?.subBoards.orEmpty(),
-                page = page,
+                page = loadedPage,
                 totalPages = tp,
                 recommendedOnly = recommendedOnly,
+                pageSize = pageSize,
                 fromCache = result.fromCache,
                 isLoadingMore = false,
                 loadError = null
             )
+            if (refreshing && loadedPage > 1) reconcileBoundaryAfterRefresh = true
+            if (boundary != null && !result.fromCache) reconcileBoundaryAfterRefresh = false
             _isRefreshing.value = false
         }
     }
@@ -228,6 +274,11 @@ class ThreadListViewModel @Inject constructor(
     }
 
     fun retryMore() = loadMore()
+
+    fun dismissRefreshError() {
+        val current = _uiState.value as? ThreadUiState.Success ?: return
+        if (current.refreshError != null) _uiState.value = current.copy(refreshError = null)
+    }
 
     private companion object {
         const val SCROLL_INDEX = "thread_scroll_index"

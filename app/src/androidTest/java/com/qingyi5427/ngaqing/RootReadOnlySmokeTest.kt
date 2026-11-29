@@ -207,6 +207,15 @@ class RootReadOnlySmokeTest {
                 "imeState=${inputMethodState()}; " +
                 "screenshot=/sdcard/Download/nga_v8_reply_ime_diagnostic.png")
         }
+        assertTrue("Reply actions must remain visible above the keyboard", await {
+            val nodes = descendants(root()).filter { it.isVisibleToUser }.toList()
+            nodes.any { it.text?.toString() == "取消" } && nodes.any { it.text?.toString() == "发送" } &&
+                nodes.any {
+                    it.className?.toString()?.contains("EditText") == true &&
+                        Rect().also(it::getBoundsInScreen).height() >=
+                        40 * instrumentation.targetContext.resources.displayMetrics.density
+                }
+        })
         // Do not read or change an existing draft. Only dismiss the keyboard and editor.
         automation.performGlobalAction(
             android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_BACK)

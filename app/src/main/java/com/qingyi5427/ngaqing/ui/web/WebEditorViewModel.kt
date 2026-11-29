@@ -17,6 +17,7 @@ class WebEditorViewModel @Inject constructor(
 ) : ViewModel() {
     val url: String = savedStateHandle["url"] ?: ""
     val title: String = savedStateHandle["title"] ?: "高级编辑"
+    internal val replyTarget = ReplyEditorTarget.from(url)
 
     private val _cookiesReady = MutableStateFlow(false)
     val cookiesReady = _cookiesReady.asStateFlow()
