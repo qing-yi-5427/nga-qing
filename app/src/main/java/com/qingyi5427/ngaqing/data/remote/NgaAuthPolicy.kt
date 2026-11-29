@@ -1,6 +1,7 @@
 package com.qingyi5427.ngaqing.data.remote
 
 import com.qingyi5427.ngaqing.data.local.NgaDomains
+import com.qingyi5427.ngaqing.data.local.RequestPreferences
 import okhttp3.HttpUrl
 import okhttp3.Request
 import java.io.IOException
@@ -23,6 +24,13 @@ internal object NgaAuthPolicy {
 
     fun removeCredentials(builder: Request.Builder): Request.Builder = builder.apply {
         credentialHeaders.forEach(::removeHeader)
+    }
+}
+
+internal sealed interface NgaImageAccess {
+    data object Public : NgaImageAccess
+    data class Account(val uid: String, val revision: Long) : NgaImageAccess {
+        fun matches(session: RequestPreferences): Boolean = uid == session.uid && revision == session.revision
     }
 }
 

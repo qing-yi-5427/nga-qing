@@ -41,6 +41,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.hideFromAccessibility
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
@@ -61,14 +62,18 @@ internal fun ReaderDock(
     onInteraction: () -> Unit,
     onPressChanged: (Boolean) -> Unit = {},
     availableWidthDp: Float,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    interactive: Boolean = true
 ) {
     val largeText = LocalDensity.current.fontScale >= 1.5f
     val currentPressChanged = rememberUpdatedState(onPressChanged)
     val interacted: (() -> Unit) -> (() -> Unit) = { action ->
         { onInteraction(); action() }
     }
-    val interactionModifier = modifier
+    val interactionModifier = if (!interactive) {
+        modifier.semantics { hideFromAccessibility() }
+    } else {
+        modifier
             .testTag("post-quick-actions")
             .onFocusChanged { onFocusChanged(it.hasFocus) }
             .focusGroup()
@@ -84,11 +89,12 @@ internal fun ReaderDock(
                     }
                 }
             }
+    }
     if (stage == ReaderDockStage.PEEK) {
         Box(interactionModifier) {
             Box(
                 modifier = Modifier.height(48.dp)
-                    .clickable(onClick = interacted(onExpand))
+                    .clickable(enabled = interactive, onClick = interacted(onExpand))
                     .semantics {
                         contentDescription = "展开阅读操作，${replyCount.coerceAtLeast(0)} 条回复"
                         role = Role.Button
@@ -132,22 +138,23 @@ internal fun ReaderDock(
                 horizontalArrangement = Arrangement.spacedBy(2.dp),
                 verticalArrangement = Arrangement.Center
             ) {
-                IconButton(onClick = interacted(onFavorite), modifier = Modifier.size(48.dp)) {
+                IconButton(enabled = interactive, onClick = interacted(onFavorite), modifier = Modifier.size(48.dp)) {
                     Icon(if (isFavorite) Icons.Filled.Bookmark else Icons.Filled.BookmarkBorder,
                         contentDescription = if (isFavorite) "取消收藏" else "收藏",
                         tint = if (isFavorite) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.size(20.dp))
                 }
-                IconButton(onClick = interacted(onJump), modifier = Modifier.size(48.dp)) {
+                IconButton(enabled = interactive, onClick = interacted(onJump), modifier = Modifier.size(48.dp)) {
                     Icon(Icons.Filled.SwapVert, contentDescription = "跳转楼层", Modifier.size(20.dp))
                 }
-                IconButton(onClick = interacted(onOnlyAuthor), modifier = Modifier.size(48.dp)) {
+                IconButton(enabled = interactive, onClick = interacted(onOnlyAuthor), modifier = Modifier.size(48.dp)) {
                     Icon(Icons.Filled.PersonSearch,
                         contentDescription = if (onlyAuthor) "查看全部回复" else "只看楼主",
                         tint = if (onlyAuthor) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.size(20.dp))
                 }
                 Surface(
+                    enabled = interactive,
                     onClick = interacted(onReply),
                     modifier = Modifier.heightIn(min = 48.dp),
                     shape = RoundedCornerShape(22.dp),

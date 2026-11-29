@@ -14,14 +14,18 @@ import com.qingyi5427.ngaqing.data.local.DraftEntity
 import com.qingyi5427.ngaqing.data.local.WatchedThreadEntity
 import com.qingyi5427.ngaqing.data.local.UserPreferences
 import com.qingyi5427.ngaqing.data.local.RequestPreferences
+import com.qingyi5427.ngaqing.data.local.replyDraftKey
 import com.qingyi5427.ngaqing.data.model.Board
 import com.qingyi5427.ngaqing.data.model.BoardGroup
 import com.qingyi5427.ngaqing.data.model.Post
 import com.qingyi5427.ngaqing.data.model.PostComment
 import com.qingyi5427.ngaqing.data.model.PostPage
+import com.qingyi5427.ngaqing.data.model.DEFAULT_POST_PAGE_SIZE
+import com.qingyi5427.ngaqing.data.model.LEGACY_POST_PAGE_SIZE
 import com.qingyi5427.ngaqing.data.model.ThreadItem
 import com.qingyi5427.ngaqing.data.model.ThreadPage
 import com.qingyi5427.ngaqing.data.model.CommunityItem
+import com.qingyi5427.ngaqing.data.model.PrivateMessagePage
 import com.qingyi5427.ngaqing.data.model.UserProfile
 import com.qingyi5427.ngaqing.data.remote.NgaApi
 import com.qingyi5427.ngaqing.data.remote.SignedFavoriteApi
@@ -40,7 +44,9 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import org.json.JSONArray
+import org.json.JSONException
 import org.json.JSONObject
+import retrofit2.HttpException
 import dagger.hilt.android.qualifiers.ApplicationContext
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -147,8 +153,12 @@ class NgaRepository @Inject constructor(
     /** 缓存持久化不阻塞网络结果交付；同一把锁保证“清空缓存”不会和后台写入交错。 */
     private val cacheScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val cacheMutex = Mutex()
-    private val lastCachePruneAt = AtomicLong(0L)
+    private var lastCachePruneAt = 0L
     private val cacheGeneration = AtomicLong(0L)
+
+    init {
+        cacheScope.launch { java.io.File(context.filesDir, "nga_debug_json_error.txt").delete() }
+    }
 
     suspend fun captureSession(): RequestPreferences = prefs.requestPreferences()
 
@@ -168,8 +178,17 @@ class NgaRepository @Inject constructor(
 
     // ---------- Board tree (app_api home category) ----------
 
+    suspend fun cachedCategory(): List<BoardGroup> {
+        val session = captureSession()
+        val raw = db.responseCacheDao().get(ownerOf(session.uid), "category")?.payload ?: return emptyList()
+        return try {
+            parseCategoryOffMain(raw).also { requireCurrent(session) }
+        } catch (_: ResponseFormatException) { emptyList() }
+    }
+
     suspend fun getCategory(): Result<List<BoardGroup>> = runCatching {
         val session = captureSession()
+        val generation = cacheGeneration.get()
         val cacheKey = "category"
         val network = runCatching { api.homeCategory(session = session) }
         val raw = network.getOrElse {
@@ -180,12 +199,12 @@ class NgaRepository @Inject constructor(
         requireCurrent(session)
         val parsed = parseCategoryOffMain(raw)
         requireCurrent(session)
-        if (network.isSuccess && parsed.isNotEmpty()) cacheResponse(session, cacheKey, raw)
+        if (network.isSuccess && parsed.isNotEmpty()) cacheResponse(session, cacheKey, raw, generation)
         parsed
     }.also { it.exceptionOrNull()?.let { error -> if (error is CancellationException) throw error } }
 
     private fun parseCategory(json: String): List<BoardGroup> {
-        val root = JSONObject(json)
+        val root = parseResponseObject(json, "category")
         val data = root.optJSONObject("data") ?: return emptyList()
         // app_api 仍提供旧版图标表，可作为非数字 fid 的兼容兜底。
         // 常规 fid / 合集 stid 优先使用 NGA 当前稳定的标准图标路径。
@@ -270,13 +289,14 @@ class NgaRepository @Inject constructor(
         sortByPostDate: Boolean = false
     ): ThreadPage {
         val session = captureSession()
+        val generation = cacheGeneration.get()
         val cacheKey = listOf(
             "threads", fid, stid.orEmpty(), page.toString(), authorId.orEmpty(),
             recommendedOnly.toString(), sortByPostDate.toString()
         ).joinToString(":")
         // NGA 偶发返回被截断的 JSON（响应不完整），解析/传输类失败自动重试
         var last: ThreadPage? = null
-        repeat(3) { attempt ->
+        for (attempt in 0 until 3) {
             val r = runCatching {
                 parseThreadsOffMain(
                     api.threadList(
@@ -295,11 +315,12 @@ class NgaRepository @Inject constructor(
                 ThreadPage(error = it.message ?: "error", raw = "")
             }
             if (!isSessionCurrent(session)) return ThreadPage(error = "账号已切换", raw = "")
-            if (!isRetryableError(r.error)) {
-                if (r.error == null && r.raw.isNotBlank()) cacheResponse(session, cacheKey, r.raw)
+            if (r.error == null) {
+                if (r.raw.isNotBlank()) cacheResponse(session, cacheKey, r.raw, generation)
                 return r
             }
             last = r
+            if (!isRetryableError(r.error)) break
             if (attempt < 2) delay(600L * (attempt + 1))
         }
         if (!isSessionCurrent(session)) return ThreadPage(error = "账号已切换", raw = "")
@@ -312,23 +333,23 @@ class NgaRepository @Inject constructor(
         return last ?: ThreadPage(error = "加载失败", raw = "")
     }
 
-    private fun parseThreads(json: String): ThreadPage {
-        val clean = preprocess(json)
+    private fun parseThreads(raw: String, isXml: Boolean = false): ThreadPage {
+        val clean = if (isXml) raw.trimStart() else preprocess(raw)
         return try {
-            val root = JSONObject(clean)
-            val data = root.optJSONObject("data")
+            val root = if (isXml) parseTopicSearchXml(clean) else JSONObject(clean)
+            val data = root.optJSONObject("data") ?: root.takeIf { it.has("__T") }
             if (data == null) {
-                return ThreadPage(error = errorOf(root, clean), raw = clean)
+                return ThreadPage(error = errorOf(root))
             }
             val forum = data.optJSONObject("__F")
             val forumName = forum?.optString("name") ?: ""
             val parentFid = forum?.optString("fid", "").orEmpty()
             val subBoards = parseSubBoards(forum?.opt("sub_forums"), parentFid, forumName)
-            val tObj = data.optJSONObject("__T")
-            if (tObj == null) {
-                return ThreadPage(error = errorOf(root, clean), raw = clean)
-            }
             val total = data.optInt("__ROWS", 0)
+            val rawThreads = data.opt("__T")
+            if (rawThreads !is JSONObject && rawThreads !is JSONArray && data.optInt("__ROWS", -1) != 0) {
+                return ThreadPage(error = errorOf(root))
+            }
             // 用户字典 __U: uid -> {username, avatar,...}，用于帖子列表显示真实头像
             val uObj = data.optJSONObject("__U")
             val avatarByUid: Map<String, String> = if (uObj != null) {
@@ -339,9 +360,7 @@ class NgaRepository @Inject constructor(
                 }.toMap()
             } else emptyMap()
             val threads = mutableListOf<ThreadItem>()
-            val keys = tObj.keys().asSequence().toList()
-            for (k in keys) {
-                val t = tObj.optJSONObject(k) ?: continue
+            for (t in indexObjects(rawThreads)) {
                 val authorId = t.optString("authorid", "")
                 threads.add(
                     ThreadItem(
@@ -360,10 +379,12 @@ class NgaRepository @Inject constructor(
                     )
                 )
             }
-            ThreadPage(threads = threads, subBoards = subBoards, totalRows = total, raw = clean)
+            ThreadPage(threads = threads, subBoards = subBoards, totalRows = total,
+                raw = if (isXml) root.toString() else clean,
+                pageSize = data.optInt("__T__ROWS_PAGE"))
         } catch (e: Exception) {
-            dumpJsonError(json, clean, e)
-            ThreadPage(error = "JSON解析失败：${e.message}", raw = clean)
+            logJsonFailure(if (isXml) "topics-xml" else "topics", raw.length, clean.length, e)
+            ThreadPage(error = THREAD_FORMAT_ERROR)
         }
     }
 
@@ -401,43 +422,83 @@ class NgaRepository @Inject constructor(
 
     // ---------- Post page (read.php) ----------
 
+    suspend fun locatePostPage(tid: String, pid: String, session: RequestPreferences): Int? {
+        return try {
+            val response = api.locatePost(pid, session = session)
+            response.body()?.close()
+            response.errorBody()?.close()
+            requireCurrent(session)
+            val url = response.raw().request.url
+            if (!response.isSuccessful || url.queryParameter("tid") != tid) return null
+            url.queryParameter("page")?.toIntOrNull()?.takeIf { it > 0 } ?: 1
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            null
+        }
+    }
+
     suspend fun getPosts(
         tid: String,
         page: Int = 1,
         authorId: String? = null
     ): PostPage {
         val session = captureSession()
+        val generation = cacheGeneration.get()
         val cacheKey = "posts:$tid:$page:${authorId.orEmpty()}"
         // NGA 偶发返回被截断的 JSON（响应不完整），解析/传输类失败自动重试
         var last: PostPage? = null
-        repeat(3) { attempt ->
+        var xmlAttempt = 0
+        for (attempt in 0 until 3) {
             val r = runCatching {
-                parsePostsOffMain(api.read(tid, page, authorId = authorId, session = session))
+                val raw = if (xmlAttempt == 0) {
+                    api.read(tid, page, authorId = authorId, session = session)
+                } else {
+                    api.readXml(
+                        tid, page, authorId, lite = "xml".takeIf { xmlAttempt == 1 },
+                        output = 10.takeIf { xmlAttempt == 2 }, uid = session.uid, token = session.cid,
+                        session = session
+                    )
+                }
+                parsePostsOffMain(raw, isXml = xmlAttempt != 0)
             }.getOrElse {
                 if (it is CancellationException) throw it
                 PostPage(error = it.message ?: "error", raw = "")
             }
             if (!isSessionCurrent(session)) return PostPage(error = "账号已切换", raw = "")
-            if (!isRetryableError(r.error)) {
-                if (r.error == null && r.raw.isNotBlank()) cacheResponse(session, cacheKey, r.raw)
+            if (r.error == null) {
+                if (r.raw.isNotBlank()) cacheResponse(session, cacheKey, r.raw, generation)
                 return r
             }
-            last = r
+            if (xmlAttempt == 0) {
+                last = r
+                if (!isRetryableError(r.error)) break
+            }
+            if (xmlAttempt != 0 || r.error == POST_FORMAT_ERROR) {
+                // Compact XML is the upstream client's normal read endpoint.
+                xmlAttempt++
+            }
             if (attempt < 2) delay(600L * (attempt + 1))
         }
         if (!isSessionCurrent(session)) return PostPage(error = "账号已切换", raw = "")
-        val cached = db.responseCacheDao().get(ownerOf(session.uid), cacheKey)
-        if (cached != null) {
-            val parsed = parsePostsOffMain(cached.payload)
-            if (!isSessionCurrent(session)) return PostPage(error = "账号已切换", raw = "")
-            if (parsed.error == null) return parsed.copy(fromCache = true, cachedAt = cached.updatedAt)
-        }
-        return last ?: PostPage(error = "加载失败", raw = "")
+        return cachedPosts(session, cacheKey)?.copy(cacheReason = last?.error) ?: last ?: PostPage(error = "加载失败", raw = "")
+    }
+
+    suspend fun getCachedPosts(tid: String, page: Int, authorId: String?): PostPage =
+        cachedPosts(captureSession(), "posts:$tid:$page:${authorId.orEmpty()}")
+            ?: PostPage(error = "第 ${page} 页尚未缓存", raw = "")
+
+    private suspend fun cachedPosts(session: RequestPreferences, key: String): PostPage? {
+        val cached = db.responseCacheDao().get(ownerOf(session.uid), key) ?: return null
+        val parsed = parsePostsOffMain(cached.payload, fallbackPageSize = LEGACY_POST_PAGE_SIZE)
+        requireCurrent(session)
+        return parsed.takeIf { it.error == null }?.copy(fromCache = true, cachedAt = cached.updatedAt)
     }
 
     /** 判定错误是否属于「可重试」的解析/传输类失败（NGA 偶发截断响应）。业务错误（帖子不存在等）不重试。 */
     private fun isRetryableError(e: String?): Boolean {
         if (e.isNullOrBlank()) return false
+        if (e == THREAD_FORMAT_ERROR || e == POST_FORMAT_ERROR) return true
         val m = e.lowercase()
         return m.contains("json") || m.contains("unterminated") ||
             m.contains("unexpected end") || m.contains("end of input") ||
@@ -445,20 +506,18 @@ class NgaRepository @Inject constructor(
             m.contains("timeout") || m.contains("connect") || m.contains("socket")
     }
 
-    private fun parsePosts(json: String): PostPage {
-        val clean = preprocess(json)
+    private fun parsePosts(raw: String, isXml: Boolean, fallbackPageSize: Int): PostPage {
+        val clean = if (isXml) raw.trimStart() else preprocess(raw)
         return try {
-            val root = JSONObject(clean)
-            val data = root.optJSONObject("data")
-            if (data == null) {
-                return PostPage(error = errorOf(root, clean), raw = clean)
+            val root = if (isXml) parseReaderXml(clean) else JSONObject(clean)
+            val data = root.optJSONObject("data") ?: root.takeIf { it.has("__R") }
+            val rows = data?.opt("__R")
+            if (data == null || (rows !is JSONObject && rows !is JSONArray)) {
+                return PostPage(error = if (root.has("error")) errorOf(root) else POST_FORMAT_ERROR)
             }
-            val rObj = data.optJSONObject("__R")
-            if (rObj == null) {
-                return PostPage(error = errorOf(root, clean), raw = clean)
-            }
-            val count = data.optInt("__R__ROWS", rObj.length())
             val totalRows = data.optInt("__ROWS", 0)
+            val serverPageSize = data.optInt("__R__ROWS_PAGE").takeIf { it > 0 }
+            val pageSize = serverPageSize ?: fallbackPageSize
             val thread = data.optJSONObject("__T")
             val attachPrefix = resolveAttachPrefix(data)
             // 用户字典 __U: uid -> {username, avatar,...}，用于评论作者名 / 引用 @用户名 / 帖子头像
@@ -478,8 +537,7 @@ class NgaRepository @Inject constructor(
                 }.toMap()
             } else emptyMap()
             val posts = mutableListOf<Post>()
-            for (i in 0 until count) {
-                val r = rObj.optJSONObject(i.toString()) ?: continue
+            for ((i, r) in indexObjects(rows).withIndex()) {
                 val content = r.optString("content", r.optString("subject", ""))
                 val authorId = r.optString("authorid", "")
                 posts.add(
@@ -489,7 +547,8 @@ class NgaRepository @Inject constructor(
                         author = r.optString("author", "").ifBlank { nameByUid[authorId] ?: authorId },
                         authorId = authorId,
                         subject = r.optString("subject", ""),
-                        postDate = parsePostDate(r.optString("postdate", "")),
+                        postDate = r.optLong("postdatetimestamp").takeIf { it > 0 }
+                            ?: parsePostDate(r.optString("postdate", "")),
                         lou = r.optInt("lou", i + 1),
                         content = rewriteImages(content, attachPrefix),
                         signature = rewriteImages(r.optString("signature", ""), attachPrefix),
@@ -499,6 +558,7 @@ class NgaRepository @Inject constructor(
                     )
                 )
             }
+            if (serverPageSize == null) data.put("__R__ROWS_PAGE", pageSize)
             PostPage(
                 posts = posts,
                 subject = stripTags(thread?.optString("subject", "").orEmpty()),
@@ -506,12 +566,13 @@ class NgaRepository @Inject constructor(
                 authorId = thread?.optString("authorid", "").orEmpty(),
                 fid = thread?.optString("fid", "").orEmpty(),
                 totalRows = totalRows,
-                raw = clean,
-                users = nameByUid
+                raw = if (isXml || serverPageSize == null) root.toString() else clean,
+                users = nameByUid,
+                pageSize = pageSize
             )
         } catch (e: Exception) {
-            dumpJsonError(json, clean, e)
-            PostPage(error = "JSON解析失败：${e.message}", raw = clean)
+            logJsonFailure(if (isXml) "posts-xml" else "posts", raw.length, clean.length, e)
+            PostPage(error = POST_FORMAT_ERROR)
         }
     }
 
@@ -534,17 +595,27 @@ class NgaRepository @Inject constructor(
         return out
     }
 
-    // ---------- Search (forum.php) ----------
+    // ---------- Search ----------
 
-    suspend fun search(key: String, fid: String? = null, stid: String? = null): ThreadPage {
+    suspend fun search(key: String, fid: String? = null, stid: String? = null): ThreadPage =
+        search(key, fid, stid, page = 1)
+
+    suspend fun search(key: String, fid: String?, stid: String?, page: Int): ThreadPage {
         val session = captureSession()
-        val cacheKey = "search:${key.trim()}:${fid.orEmpty()}:${stid.orEmpty()}"
+        val generation = cacheGeneration.get()
+        val baseKey = "search:${key.trim()}:${fid.orEmpty()}:${stid.orEmpty()}"
+        val cacheKey = if (page == 1) baseKey else "search-page:$page:$baseKey"
         return runCatching {
-            val raw = api.search(key = key, fid = fid.takeUnless { stid != null }, stid = stid, session = session)
+            val raw = api.searchTopics(
+                key, fid = fid.takeUnless { stid != null }, stid = stid, page = page,
+                searchContent = 1.takeIf { fid == null && stid == null },
+                uid = session.uid, token = session.cid, session = session
+            )
             requireCurrent(session)
-            parseThreadsOffMain(raw).also {
-                if (it.error == null && it.raw.isNotBlank()) cacheResponse(session, cacheKey, it.raw)
-            }
+            val parsed = withContext(Dispatchers.Default) { parseThreads(raw, isXml = true) }
+            check(parsed.error == null) { parsed.error.orEmpty() }
+            if (parsed.raw.isNotBlank()) cacheResponse(session, cacheKey, parsed.raw, generation)
+            parsed
         }.getOrElse { error ->
             if (error is CancellationException) throw error
             if (!isSessionCurrent(session)) return ThreadPage(error = "账号已切换", raw = "")
@@ -553,7 +624,11 @@ class NgaRepository @Inject constructor(
                 parseThreadsOffMain(it.payload).also { requireCurrent(session) }
                     .copy(fromCache = true, cachedAt = it.updatedAt)
             }
-                ?: ThreadPage(error = error.message ?: "error", raw = "")
+                ?: ThreadPage(error = when {
+                    fid == null && stid == null && error is HttpException && error.code() == 410 ->
+                        "NGA 的全站主题搜索当前不可用，可在匹配版块中搜索。"
+                    else -> error.message ?: "搜索失败"
+                })
         }
     }
 
@@ -604,8 +679,7 @@ class NgaRepository @Inject constructor(
 
     // ---------- Shared helpers ----------
 
-    private fun cacheResponse(session: RequestPreferences, key: String, payload: String) {
-        val generation = cacheGeneration.get()
+    private fun cacheResponse(session: RequestPreferences, key: String, payload: String, generation: Long) {
         cacheScope.launch {
             runCatching {
                 cacheMutex.withLock {
@@ -614,15 +688,39 @@ class NgaRepository @Inject constructor(
                     val owner = ownerOf(session.uid)
                     db.responseCacheDao().put(ResponseCacheEntity(key, payload, ownerUid = owner))
                     val now = System.currentTimeMillis()
-                    val previous = lastCachePruneAt.get()
-                    if (now - previous >= CACHE_PRUNE_INTERVAL_MILLIS &&
-                        lastCachePruneAt.compareAndSet(previous, now)
-                    ) {
-                        db.responseCacheDao().prune(owner, now - CACHE_RETENTION_MILLIS)
+                    if (now - lastCachePruneAt >= CACHE_PRUNE_INTERVAL_MILLIS) {
+                        db.responseCacheDao().pruneTransient(now - CACHE_RETENTION_MILLIS)
+                        lastCachePruneAt = now
                     }
                 }
             }.onFailure { error ->
-                Log.w("NgaCache", "后台缓存写入失败: $key", error)
+                Log.w("NgaCache", "后台缓存写入失败: ${error.javaClass.simpleName}")
+            }
+        }
+    }
+
+    suspend fun cacheUsage(uid: String): Map<String, Long> {
+        val owner = ownerOf(uid)
+        val dao = db.responseCacheDao()
+        return mapOf("主题正文" to dao.count(owner, "posts:%").toLong(),
+            "浏览历史" to db.historyDao().count(owner).toLong(),
+            "消息提醒" to dao.count(owner, "notification:%").toLong(),
+            "列表与搜索" to (dao.count(owner, "%") - dao.count(owner, "posts:%") - dao.count(owner, "notification:%")).toLong(),
+            "响应数据" to dao.bytes(owner))
+    }
+
+    suspend fun clearGroup(uid: String, kind: String) {
+        val session = captureSession()
+        require(session.uid == uid)
+        cacheGeneration.incrementAndGet()
+        cacheMutex.withLock {
+            requireCurrent(session)
+            val owner = ownerOf(uid)
+            when (kind) {
+                "浏览历史" -> db.historyDao().clear(owner)
+                "消息提醒" -> db.responseCacheDao().clearGroup(owner, "notification:%")
+                "主题正文" -> db.responseCacheDao().clearGroup(owner, "posts:%")
+                "列表与搜索" -> db.responseCacheDao().clearTransient(owner)
             }
         }
     }
@@ -643,7 +741,24 @@ class NgaRepository @Inject constructor(
         return db.draftDao().get(ownerOf(snapshot.uid), key)
     }
 
-    fun drafts(): Flow<List<DraftEntity>> = prefs.uid.flatMapLatest { db.draftDao().all(ownerOf(it)) }
+    internal suspend fun replyDraft(tid: String, key: String, session: RequestPreferences): DraftEntity? =
+        db.withTransaction {
+            requireCurrent(session)
+            val owner = ownerOf(session.uid)
+            val dao = db.draftDao()
+            val legacy = dao.get(owner, "reply:$tid")
+            if (legacy != null) {
+                val destination = replyDraftKey(tid, legacy.targetPid, legacy.kind == "quote")
+                val scoped = dao.get(owner, destination)
+                if (legacy.content.isNotBlank() && (scoped == null || legacy.updatedAt > scoped.updatedAt)) {
+                    dao.put(legacy.copy(key = destination))
+                }
+                dao.delete(owner, legacy.key)
+            }
+            dao.get(owner, key).also { requireCurrent(session) }
+        }
+
+    internal fun drafts(uid: String): Flow<List<DraftEntity>> = db.draftDao().all(ownerOf(uid))
 
     suspend fun saveDraft(item: DraftEntity, session: RequestPreferences? = null) {
         val snapshot = requireSession(session)
@@ -688,16 +803,55 @@ class NgaRepository @Inject constructor(
 
     suspend fun notifications(since: Long = 0): Result<List<CommunityItem>> = runCatching {
         val session = captureSession()
-        val raw = api.notifications(since = since, session = session)
+        val owner = ownerOf(session.uid)
+        val dao = db.responseCacheDao()
+        val generation = cacheGeneration.get()
+        try {
+            val raw = api.notifications(since = since, session = session)
+            val rows = withContext(Dispatchers.Default) {
+                val root = parseResponseObject(raw, "notifications")
+                check(!root.has("error") && root.has("data")) { "无法读取 NGA 提醒" }
+                collectObjects(root.opt("data")).mapNotNull { obj ->
+                    notificationItem(obj)?.let { ResponseCacheEntity("notification:${it.id}", obj.toString(), ownerUid = owner) }
+                }
+            }
+            cacheMutex.withLock {
+                requireCurrent(session)
+                if (generation == cacheGeneration.get()) dao.insertNew(rows)
+            }
+        } catch (e: java.io.IOException) {
+            if (dao.count(owner, "notification:%") == 0) throw e
+        }
+        val items = dao.notifications(owner).mapNotNull { notificationItem(JSONObject(it.payload)) }
         requireCurrent(session)
-        withContext(Dispatchers.Default) { parseCommunityItems(raw, "提醒") }
+        items.sortedByDescending { it.createdAt }
     }.also { it.exceptionOrNull()?.let { error -> if (error is CancellationException) throw error } }
+
+    suspend fun markNotificationRead(id: String, session: RequestPreferences) {
+        cacheMutex.withLock {
+            requireCurrent(session)
+            val dao = db.responseCacheDao()
+            val row = dao.get(ownerOf(session.uid), "notification:$id") ?: return
+            dao.put(row.copy(payload = JSONObject(row.payload).put("localRead", true).toString()))
+        }
+    }
 
     suspend fun privateMessages(page: Int = 1): Result<List<CommunityItem>> = runCatching {
         val session = captureSession()
         val raw = api.messages(page = page, session = session)
         requireCurrent(session)
         withContext(Dispatchers.Default) { parseCommunityItems(raw, "私信") }
+    }.also { it.exceptionOrNull()?.let { error -> if (error is CancellationException) throw error } }
+
+    suspend fun privateMessage(id: String, page: Int): Result<PrivateMessagePage> = runCatching {
+        val session = captureSession()
+        val raw = api.messages(action = "read", page = page, messageId = id, session = session)
+        requireCurrent(session)
+        withContext(Dispatchers.Default) {
+            val root = parseResponseObject(raw, "private-message")
+            val data = root.optJSONObject("data")?.optJSONObject("0") ?: error(errorOf(root))
+            parsePrivateMessagePage(data)
+        }.also { requireCurrent(session) }
     }.also { it.exceptionOrNull()?.let { error -> if (error is CancellationException) throw error } }
 
     suspend fun userProfile(
@@ -708,8 +862,8 @@ class NgaRepository @Inject constructor(
         val raw = api.userInfo(uid = uid, session = requestSession)
         requireCurrent(requestSession)
         withContext(Dispatchers.Default) {
-            val root = JSONObject(preprocess(raw))
-            val data = root.optJSONObject("data") ?: throw IllegalStateException(errorOf(root, root.toString()))
+            val root = parseResponseObject(raw, "user")
+            val data = root.optJSONObject("data") ?: throw IllegalStateException(errorOf(root))
             val item = data.optJSONObject("0") ?: data
             UserProfile(
                 uid = item.optString("uid", uid),
@@ -731,8 +885,8 @@ class NgaRepository @Inject constructor(
         val raw = api.userTopics(uid = uid, page = page, session = session)
         requireCurrent(session)
         withContext(Dispatchers.Default) {
-            val root = JSONObject(preprocess(raw))
-            val data = root.optJSONObject("data") ?: throw IllegalStateException(errorOf(root, root.toString()))
+            val root = parseResponseObject(raw, "user-replies")
+            val data = root.optJSONObject("data") ?: throw IllegalStateException(errorOf(root))
             val items = mutableListOf<ThreadItem>()
             collectObjects(data).forEach { item ->
                 val tid = item.optString("tid", "")
@@ -760,13 +914,16 @@ class NgaRepository @Inject constructor(
     private suspend fun parseThreadsOffMain(raw: String): ThreadPage =
         withContext(Dispatchers.Default) { parseThreads(raw) }
 
-    private suspend fun parsePostsOffMain(raw: String): PostPage =
-        withContext(Dispatchers.Default) { parsePosts(raw) }
+    private suspend fun parsePostsOffMain(
+        raw: String,
+        isXml: Boolean = false,
+        fallbackPageSize: Int = DEFAULT_POST_PAGE_SIZE
+    ): PostPage = withContext(Dispatchers.Default) { parsePosts(raw, isXml, fallbackPageSize) }
 
     private fun parseCommunityItems(raw: String, fallbackTitle: String): List<CommunityItem> {
-        val root = JSONObject(preprocess(raw))
+        val root = parseResponseObject(raw, "private-message-list")
         val error = root.optJSONObject("error")
-        if (error != null) throw IllegalStateException(errorOf(root, raw))
+        if (error != null) throw IllegalStateException(errorOf(root))
         val data = root.optJSONObject("data") ?: return emptyList()
         return collectObjects(data).mapIndexedNotNull { index, item ->
             val tid = item.optString("tid", item.optString("topic_id", ""))
@@ -778,21 +935,22 @@ class NgaRepository @Inject constructor(
                 item.optString("content", item.optString("message", item.optString("msg", "")))
             )
             val actor = item.optString(
-                "username",
-                item.optString("author", item.optString("from", item.optString("from_username", "")))
+                "from_username",
+                item.optString("username", item.optString("author", item.optString("from", "")))
             )
             if (title == fallbackTitle && summary.isBlank() && actor.isBlank() && tid.isBlank()) {
                 return@mapIndexedNotNull null
             }
             CommunityItem(
-                id = item.optString("id", item.optString("mid", "$fallbackTitle-$index-${tid}-${pid}")),
+                id = item.optString("mid", item.optString("id", "$fallbackTitle-$index-${tid}-${pid}")),
                 title = title,
                 summary = summary,
                 actor = actor,
                 tid = tid,
                 pid = pid,
-                createdAt = item.optLong("time", item.optLong("postdate", item.optLong("lastpost", 0L))),
-                unread = item.optInt("read", item.optInt("is_read", 0)) == 0
+                createdAt = item.optLong("last_modify", item.optLong("time", item.optLong("postdate"))),
+                unread = item.optInt("read", item.optInt("is_read", 0)) == 0,
+                isPrivateMessage = item.has("mid")
             )
         }.distinctBy { it.id }
     }
@@ -804,7 +962,7 @@ class NgaRepository @Inject constructor(
                 is JSONObject -> {
                     val hasIdentity = current.has("tid") || current.has("mid") || current.has("subject") ||
                         current.has("content") || current.has("username") || current.has("author")
-                    if (hasIdentity) out += current
+                    if (hasIdentity || (current.has("9") && current.has("6"))) out += current
                     current.keys().asSequence().forEach { visit(current.opt(it)) }
                 }
                 is JSONArray -> for (i in 0 until current.length()) visit(current.opt(i))
@@ -833,6 +991,8 @@ class NgaRepository @Inject constructor(
         private const val FALLBACK_ATTACH_PREFIX = "https://img.nga.cn/attachments/"
         private const val CACHE_RETENTION_MILLIS = 14L * 24 * 60 * 60 * 1000
         private const val CACHE_PRUNE_INTERVAL_MILLIS = 24L * 60 * 60 * 1000
+        private const val POST_FORMAT_ERROR = "NGA 返回的主题正文格式无法读取"
+        private const val THREAD_FORMAT_ERROR = "NGA 返回的主题列表格式无法读取"
     }
 
     private fun rewriteImages(html: String, attachPrefix: String): String {
@@ -919,10 +1079,12 @@ class NgaRepository @Inject constructor(
     }
 
     private fun preprocess(js: String): String {
-        var s = js
+        var s = js.trimStart { it.isWhitespace() || it == '\uFEFF' }
         val prefix = "window.script_muti_get_var_store="
-        if (s.startsWith(prefix)) s = s.substring(prefix.length)
-        s = s.replace("/*\$js\$*/", "")
+        val marker = "/*\$js\$*/"
+        s = s.removePrefix(marker).trimStart()
+        s = s.removePrefix(prefix).trimStart()
+        s = s.removePrefix(marker).trimStart()
         // NGA 返回的是 JS 对象字面量，里面偶尔会出现无引号的特殊数字：
         //   +123（JSON 不支持前导 +）、01234（JSON 不支持前导 0）。
         // 必须用 [{,] / [,}] 做字段边界，防止在普通字符串内容里误替换导致 JSON 串被截断
@@ -942,65 +1104,48 @@ class NgaRepository @Inject constructor(
         s = s.replace(Regex("""([{,]\s*)"author"\s*:\s*(0\d+)(\s*[,}])""")) { m ->
             "${m.groupValues[1]}\"author\":\"${m.groupValues[2]}\"${m.groupValues[3]}"
         }
-        val idx = s.indexOf("/*error fill content")
-        if (idx >= 0) s = s.substring(0, idx)
         return s
     }
 
-    /**
-     * 解析失败时，把诊断信息（异常、截断字符位置附近的文本、原始响应尾部）直接打到 logcat，
-     * 同时落盘到内部存储 /data/data/com.qingyi5427.ngaqing/files/ 作为后备（adb shell run-as 可读）。
-     * 关键改进：从异常消息动态提取失败字符位置，而不是写死 offset。
-     */
-    private fun dumpJsonError(raw: String, processed: String, e: Exception) {
-        try {
-            val msg = e.message ?: e.toString()
-            val target = Regex("""(?:character|index|position)\s*[:=]?\s*(\d+)""", setOf(RegexOption.IGNORE_CASE))
-                .find(msg)?.groupValues?.getOrNull(1)?.toIntOrNull()
-                ?: (processed.length - 200)
-            val snippet = if (processed.length <= 600) {
-                processed
-            } else {
-                val cs = maxOf(0, target - 250)
-                val ce = minOf(processed.length, target + 250)
-                processed.substring(cs, ce)
-            }
-            val report = buildString {
-                appendLine("=== NgaJson PARSE ERROR ===")
-                appendLine("exception: $msg")
-                appendLine("raw.length=${raw.length} processed.length=${processed.length} target=$target")
-                appendLine("--- processed around char $target ---")
-                appendLine(snippet)
-                appendLine("--- raw tail last 1000 ---")
-                appendLine(raw.takeLast(1000))
-            }
-            Log.e("NgaJson", "PARSE_ERROR_START >>>")
-            report.lineSequence().forEach { Log.e("NgaJson", it) }
-            Log.e("NgaJson", "<<< PARSE_ERROR_END")
-            try {
-                java.io.File(context.filesDir, "nga_debug_json_error.txt").writeText(report)
-            } catch (_: Exception) {
-            }
-        } catch (_: Exception) {
+    private fun logJsonFailure(section: String, size: Int, normalizedSize: Int, error: Exception) {
+        // Android's JSONException message can include the entire source.
+        val prefix = error.message.orEmpty().take(160)
+        val offset = Regex("""\bat character (\d+)""").find(prefix)?.groupValues?.getOrNull(1)
+            ?.toIntOrNull()?.takeIf { it in 0..normalizedSize }
+        Log.w("NgaJson", "section=$section type=${error.javaClass.simpleName} chars=$size normalized=$normalizedSize offset=$offset")
+    }
+
+    private fun parseResponseObject(raw: String, section: String): JSONObject {
+        val normalized = preprocess(raw)
+        return try {
+            JSONObject(normalized)
+        } catch (error: JSONException) {
+            logJsonFailure(section, raw.length, normalized.length, error)
+            throw ResponseFormatException()
         }
     }
 
-    private fun errorOf(root: JSONObject, raw: String): String {
+    private class ResponseFormatException : IllegalArgumentException("NGA 返回的内容暂时无法读取")
+
+    private fun indexObjects(value: Any?): Sequence<JSONObject> = when (value) {
+        is JSONObject -> value.keys().asSequence().mapNotNull(value::optJSONObject)
+        is JSONArray -> (0 until value.length()).asSequence().mapNotNull(value::optJSONObject)
+        else -> emptySequence()
+    }
+
+    private fun errorOf(root: JSONObject): String {
         val err = root.optJSONObject("error")
         if (err != null) {
             // error is object keyed by index -> "15:访客不能直接访问"
             val sb = StringBuilder()
             val keys = err.keys().asSequence().toList()
             for (k in keys) {
-                sb.append(err.optString(k, "")).append(" ")
+                (err.opt(k) as? String)?.let { sb.append(it.take(120)).append(" ") }
             }
             if (sb.isNotBlank()) return sb.toString().trim()
         }
-        return "解析失败，请查看原始数据"
+        return "NGA 返回的内容暂时无法读取"
     }
-
-    private fun stripTags(s: String): String =
-        android.text.Html.fromHtml(s, android.text.Html.FROM_HTML_MODE_LEGACY).toString().trim()
 
     // ---------- Favorites (Room) ----------
 

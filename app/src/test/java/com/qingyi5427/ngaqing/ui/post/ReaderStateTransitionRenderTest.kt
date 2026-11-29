@@ -182,6 +182,9 @@ class ReaderStateTransitionRenderTest {
         every { vm.isFavorite } returns MutableStateFlow(false)
         every { vm.isLoadingMore } returns MutableStateFlow(false)
         every { vm.loadError } returns MutableStateFlow<String?>(null)
+        every { vm.refreshError } returns MutableStateFlow<String?>(null)
+        every { vm.notificationTargetMissing } returns MutableStateFlow(false)
+        every { vm.draftFeedback } returns MutableStateFlow(com.qingyi5427.ngaqing.ui.compose.DraftFeedback.Idle)
         every { vm.isRefreshing } returns MutableStateFlow(false)
         every { vm.targetFloor } returns target
         every { vm.totalRows } returns MutableStateFlow(9)

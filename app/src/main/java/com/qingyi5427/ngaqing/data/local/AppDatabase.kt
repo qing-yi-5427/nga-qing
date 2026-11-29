@@ -107,6 +107,9 @@ data class HistoryEntity(
 
 @Dao
 interface HistoryDao {
+    @Query("SELECT COUNT(*) FROM history WHERE ownerUid = :owner")
+    suspend fun count(owner: String): Int
+
     @Query("SELECT * FROM history WHERE ownerUid = :ownerUid ORDER BY lastVisited DESC")
     fun all(ownerUid: String): Flow<List<HistoryEntity>>
 
@@ -159,6 +162,24 @@ data class ResponseCacheEntity(
 
 @Dao
 interface ResponseCacheDao {
+    @Query("SELECT COUNT(*) FROM response_cache WHERE ownerUid = :owner AND `key` LIKE :pattern")
+    suspend fun count(owner: String, pattern: String): Int
+
+    @Query("SELECT COALESCE(SUM(length(CAST(payload AS BLOB))), 0) FROM response_cache WHERE ownerUid = :owner")
+    suspend fun bytes(owner: String): Long
+
+    @Query("DELETE FROM response_cache WHERE ownerUid = :owner AND `key` LIKE :pattern")
+    suspend fun clearGroup(owner: String, pattern: String)
+
+    @Query("DELETE FROM response_cache WHERE ownerUid = :owner AND `key` NOT LIKE 'posts:%' AND `key` NOT LIKE 'notification:%'")
+    suspend fun clearTransient(owner: String)
+
+    @Query("SELECT * FROM response_cache WHERE ownerUid = :owner AND `key` LIKE 'notification:%'")
+    suspend fun notifications(owner: String): List<ResponseCacheEntity>
+
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertNew(items: List<ResponseCacheEntity>)
+
     @Query("SELECT * FROM response_cache WHERE ownerUid = :ownerUid AND `key` = :key LIMIT 1")
     suspend fun get(ownerUid: String, key: String): ResponseCacheEntity?
 
@@ -168,8 +189,8 @@ interface ResponseCacheDao {
     @Query("DELETE FROM response_cache WHERE ownerUid = :ownerUid")
     suspend fun clear(ownerUid: String)
 
-    @Query("DELETE FROM response_cache WHERE ownerUid = :ownerUid AND updatedAt < :before")
-    suspend fun prune(ownerUid: String, before: Long)
+    @Query("DELETE FROM response_cache WHERE `key` NOT LIKE 'posts:%' AND `key` NOT LIKE 'notification:%' AND updatedAt < :before")
+    suspend fun pruneTransient(before: Long)
 }
 
 @Entity(tableName = "drafts", primaryKeys = ["ownerUid", "key"])

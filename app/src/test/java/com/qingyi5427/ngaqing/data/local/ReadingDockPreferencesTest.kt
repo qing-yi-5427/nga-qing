@@ -11,15 +11,15 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [28])
+@Config(sdk = [28], application = android.app.Application::class)
 class ReadingDockPreferencesTest {
     @Test fun readingModePersistsWithoutChangingAccountRevision() = runBlocking {
         val context = ApplicationProvider.getApplicationContext<Context>()
-        val prefs = UserPreferences(context)
+        val prefs = testUserPreferences(context)
         val revision = prefs.requestPreferences().revision
         try {
             prefs.setReadingDockMode(ReadingDockMode.BOOKS)
-            assertEquals(ReadingDockMode.BOOKS, UserPreferences(context).readingDockMode.first())
+            assertEquals(ReadingDockMode.BOOKS, testUserPreferences(context).readingDockMode.first())
             assertEquals(revision, prefs.requestPreferences().revision)
         } finally {
             prefs.setReadingDockMode(ReadingDockMode.AUTO)

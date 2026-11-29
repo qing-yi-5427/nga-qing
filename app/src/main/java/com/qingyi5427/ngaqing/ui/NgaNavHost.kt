@@ -27,7 +27,9 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.background
-import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.Orientation
+import androidx.compose.foundation.gestures.draggable
+import androidx.compose.foundation.gestures.rememberDraggableState
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.MaterialTheme
@@ -45,6 +47,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.key
 import androidx.compose.runtime.setValue
@@ -58,7 +61,6 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.customActions
@@ -90,6 +92,7 @@ import com.qingyi5427.ngaqing.ui.login.LoginScreen
 import com.qingyi5427.ngaqing.ui.favorites.FavoritesScreen
 import com.qingyi5427.ngaqing.ui.post.PostScreen
 import com.qingyi5427.ngaqing.ui.profile.ProfileScreen
+import com.qingyi5427.ngaqing.ui.profile.DraftsScreen
 import com.qingyi5427.ngaqing.ui.root.RootViewModel
 import com.qingyi5427.ngaqing.ui.search.SearchScreen
 import com.qingyi5427.ngaqing.ui.settings.SettingsScreen
@@ -114,8 +117,8 @@ import kotlinx.coroutines.launch
 import kotlin.math.min
 
 // Compose tweens honor the platform MotionDurationScale; reduced motion (scale 0) snaps.
-private const val CHILD_TRANSITION_MILLIS = 180
-private const val TAB_TRANSITION_MILLIS = 120
+private const val CHILD_TRANSITION_MILLIS = NgaMotion.NavigationMillis
+private const val TAB_TRANSITION_MILLIS = NgaMotion.StateMillis
 
 internal fun AnimatedContentTransitionScope<NavBackStackEntry>.pageEnter(
     expanded: Boolean,
@@ -170,9 +173,6 @@ fun NgaNavHost(
     val readingTextScale by root.readingTextScale.collectAsStateWithLifecycle()
     val readingLineSpacing by root.readingLineSpacing.collectAsStateWithLifecycle()
     val showSignatures by root.showSignatures.collectAsStateWithLifecycle()
-    val startDestination = if (!authSession?.uid.isNullOrBlank() && !authSession?.cid.isNullOrBlank()) {
-        Routes.DISCOVER
-    } else Routes.LOGIN
     val activity = LocalContext.current as Activity
     val windowLayoutFlow = remember(activity) {
         WindowInfoTracker.getOrCreate(activity).windowLayoutInfo(activity)
@@ -186,6 +186,7 @@ fun NgaNavHost(
         "light" -> false
         else -> isSystemInDarkTheme()
     }
+    val readerIsDark by rememberUpdatedState(dark)
 
     var previousNav by remember { mutableStateOf<NavHostController?>(null) }
     // Revision changes on login, logout and every account switch, including A → B → A.
@@ -260,13 +261,14 @@ fun NgaNavHost(
                             )
                         }
                     }
-                val panes = calculatePaneLayout(windowWidth, windowHeight, fold,
-                    fontScale = density.fontScale, contentHeight = contentHeight,
-                    contentWidth = contentWidth)
+                // Destination lambdas observe the active geometry without rebuilding the graph.
+                val panes by rememberUpdatedState(calculatePaneLayout(windowWidth, windowHeight, fold,
+                    fontScale = density.fontScale, preferredListWidth = readerPaneWidth,
+                    contentHeight = contentHeight, contentWidth = contentWidth))
                 val policy = decideV8LayoutPolicy(windowWidth, windowHeight,
                     density.fontScale, fold, contentHeight, contentWidth)
                 val shortDistancePx = with(density) { 32.dp.roundToPx() }
-                val hasHinge = fold?.vertical == true
+                val hasHinge = fold != null
                 Box(Modifier.fillMaxSize()) {
                     Box(
                         Modifier.width(panes.viewportWidth.dp)
@@ -278,7 +280,7 @@ fun NgaNavHost(
                         CompositionLocalProvider(LocalV8LayoutPolicy provides policy) {
                         NavHost(
                             navController = nav,
-                            startDestination = startDestination,
+                            startDestination = Routes.DISCOVER,
                             modifier = modifier.fillMaxSize(),
                             enterTransition = { pageEnter(panes.isTwoPane, hasHinge, shortDistancePx, popping = false) },
                             exitTransition = { pageExit(panes.isTwoPane, hasHinge, shortDistancePx, popping = false) },
@@ -311,12 +313,7 @@ fun NgaNavHost(
                             val boardEntry = remember(backStack) {
                                 nav.previousBackStackEntry?.takeIf { it.destination.route == Routes.BOARDS }
                             }
-                            val contentPanes = if (panes.isTwoPane && panes.gutterWidth <= 1f) {
-                                val width = readerPaneWidth.coerceIn(250f,
-                                    minOf(370f, panes.viewportWidth - 461f))
-                                panes.copy(listWidth = width,
-                                    detailWidth = panes.viewportWidth - width - panes.gutterWidth)
-                            } else panes
+                            val contentPanes = panes
                             val showDual = contentPanes.isTwoPane
                             val openBoard: (com.qingyi5427.ngaqing.data.model.Board) -> Unit = { board ->
                                 if (showDual) {
@@ -370,18 +367,19 @@ fun NgaNavHost(
 
                         composable(
                             route = Routes.POSTS,
-                            arguments = listOf(navArgument("tid") { type = NavType.StringType })
+                            arguments = listOf(
+                                navArgument("tid") { type = NavType.StringType },
+                                navArgument("pid") { type = NavType.StringType; nullable = true; defaultValue = null },
+                                navArgument("notificationPage") { type = NavType.IntType; defaultValue = 0 },
+                                navArgument("draftKind") { type = NavType.StringType; nullable = true; defaultValue = null },
+                                navArgument("draftPid") { type = NavType.StringType; nullable = true; defaultValue = null }
+                            )
                         ) { backStack ->
                             val tid = backStack.arguments?.getString("tid") ?: ""
                             val threadEntry = remember(backStack) {
                                 nav.previousBackStackEntry?.takeIf { it.destination.route == Routes.THREADS }
                             }
-                            val contentPanes = if (panes.isTwoPane && panes.gutterWidth <= 1f) {
-                                val width = readerPaneWidth.coerceIn(250f,
-                                    minOf(370f, panes.viewportWidth - 461f))
-                                panes.copy(listWidth = width,
-                                    detailWidth = panes.viewportWidth - width - panes.gutterWidth)
-                            } else panes
+                            val contentPanes = panes
                             val postLayout = resolvePostRouteLayout(contentPanes,
                                 hasThreadSource = threadEntry != null, focusMode = readerFocusMode)
                             val canFocus = postLayout.canFocus
@@ -445,7 +443,7 @@ fun NgaNavHost(
                                         }
                                     },
                                     post = {
-                                        PostScreen(nav, dark = dark, root = root,
+                                        PostScreen(nav, dark = readerIsDark, root = root,
                                             isFocusMode = canFocus && readerFocusMode,
                                             onToggleFocus = if (canFocus) ({ readerFocusMode = !readerFocusMode }) else null,
                                             onShowBoards = { drawerScope.launch { drawerState.open() } },
@@ -460,7 +458,15 @@ fun NgaNavHost(
                         }
 
                         composable(Routes.PROFILE) {
-                            RootPane(panes, nav, Routes.PROFILE) { ProfileScreen(nav) }
+                            val uid = authSession?.uid.orEmpty()
+                            val drafts by remember(uid) { root.drafts(uid) }.collectAsStateWithLifecycle(emptyList())
+                            RootPane(panes, nav, Routes.PROFILE) { ProfileScreen(nav, hasDrafts = drafts.isNotEmpty()) }
+                        }
+
+                        composable(Routes.DRAFTS) {
+                            val uid = authSession?.uid.orEmpty()
+                            val drafts by remember(uid) { root.drafts(uid) }.collectAsStateWithLifecycle(emptyList())
+                            SinglePane(panes) { DraftsScreen(nav, drafts) }
                         }
 
                         composable(Routes.SETTINGS) { SinglePane(panes) { SettingsScreen(nav) } }
@@ -479,12 +485,24 @@ fun NgaNavHost(
                                     type = NavType.StringType
                                     nullable = true
                                     defaultValue = null
+                                },
+                                navArgument("name") {
+                                    type = NavType.StringType
+                                    nullable = true
+                                    defaultValue = null
+                                },
+                                navArgument("query") {
+                                    type = NavType.StringType
+                                    nullable = true
+                                    defaultValue = null
                                 }
                             )
                         ) { backStack ->
                             val fid = backStack.arguments?.getString("fid")
                             val stid = backStack.arguments?.getString("stid")
-                            SinglePane(panes) { SearchScreen(nav, fid, stid) }
+                            val name = backStack.arguments?.getString("name")
+                            val query = backStack.arguments?.getString("query")
+                            SinglePane(panes) { SearchScreen(nav, fid, stid, scopeName = name, initialQuery = query) }
                         }
 
                         composable(
@@ -604,6 +622,12 @@ internal fun PostRouteContent(
     post: @Composable () -> Unit
 ) {
     val density = LocalDensity.current
+    var dragWidth by remember { mutableFloatStateOf(0f) }
+    val readerPanes = if (layout.canFocus && !layout.showDual && !panes.hasResizableDivider) {
+        // A physical fold still occupies the gap in focus mode. Keep the article on its side.
+        panes.copy(singlePaneLeft = panes.listWidth + panes.gutterWidth,
+            singlePaneWidth = panes.detailWidth)
+    } else panes
     Box(Modifier.fillMaxSize()) {
         Row(Modifier.fillMaxSize()) {
             if (layout.showDual) {
@@ -612,35 +636,37 @@ internal fun PostRouteContent(
                     .background(MaterialTheme.colorScheme.outlineVariant))
             }
             Box(Modifier.weight(1f).fillMaxHeight()) {
-                PaneContent(panes, safeSingle = !layout.showDual, maxContentWidth = 720.dp) {
+                PaneContent(readerPanes, safeSingle = !layout.showDual, maxContentWidth = 720.dp) {
                     post()
                 }
             }
         }
-        if (layout.showDual && panes.gutterWidth <= 1f) {
-            val maxWidth = minOf(370f, panes.viewportWidth - 461f)
-            Box(Modifier.offset(x = (panes.listWidth - 12f).dp)
-                .width(24.dp).fillMaxHeight()
+        if (layout.showDual && panes.hasResizableDivider) {
+            val maxWidth = panes.maxListWidth
+            val currentWidth = readerPaneWidth.coerceIn(250f, maxWidth)
+            val dividerDrag = rememberDraggableState { delta ->
+                dragWidth = (dragWidth + delta / density.density).coerceIn(250f, maxWidth)
+                onReaderPaneWidthChange(dragWidth)
+            }
+            Box(Modifier.align(Alignment.CenterStart).offset(x = (panes.listWidth - 24f).dp)
+                .width(48.dp).height(64.dp)
+                .testTag("reader-pane-divider")
                 .semantics {
                     contentDescription = "调整主题列表宽度"
                     customActions = listOf(
                         CustomAccessibilityAction("加宽主题列表") {
-                            onReaderPaneWidthChange((readerPaneWidth + 20f).coerceAtMost(maxWidth))
+                            onReaderPaneWidthChange((currentWidth + 20f).coerceAtMost(maxWidth))
                             true
                         },
                         CustomAccessibilityAction("缩窄主题列表") {
-                            onReaderPaneWidthChange((readerPaneWidth - 20f).coerceAtLeast(250f))
+                            onReaderPaneWidthChange((currentWidth - 20f).coerceAtLeast(250f))
                             true
                         }
                     )
                 }
-                .pointerInput(panes.viewportWidth) {
-                    detectDragGestures { change, drag ->
-                        onReaderPaneWidthChange((readerPaneWidth + drag.x / density.density)
-                            .coerceIn(250f, maxWidth))
-                        change.consume()
-                    }
-                }, contentAlignment = Alignment.Center) {
+                .draggable(dividerDrag, Orientation.Horizontal,
+                    onDragStarted = { dragWidth = currentWidth }),
+                contentAlignment = Alignment.Center) {
                 Box(Modifier.width(4.dp).height(48.dp)
                     .background(MaterialTheme.colorScheme.outline,
                         androidx.compose.foundation.shape.RoundedCornerShape(4.dp)))
@@ -659,12 +685,22 @@ internal fun ThreadRouteContent(
     onOpenBoard: (Board) -> Unit,
     onShowBoards: () -> Unit
 ) {
-    if (panes.isTwoPane) {
-        Row(Modifier.fillMaxSize()) {
-            Box(Modifier.width(panes.listWidth.dp).fillMaxHeight()) {
-                ThreadListScreen(nav, viewModel = viewModel, root = root,
-                    onOpenBoard = onOpenBoard, onShowBoards = onShowBoards)
-            }
+    ThreadRoutePanes(panes, threadList = {
+        ThreadListScreen(nav, viewModel = viewModel, root = root,
+            onOpenBoard = onOpenBoard, onShowBoards = onShowBoards)
+    })
+}
+
+/** Keep the same list mounted while changing its width and the adjacent reader placeholder. */
+@Composable
+internal fun ThreadRoutePanes(panes: PaneLayout, threadList: @Composable () -> Unit) {
+    Row(Modifier.fillMaxSize()) {
+        Box(Modifier.offset(x = (if (panes.isTwoPane) 0f else panes.singlePaneLeft).dp)
+            .width((if (panes.isTwoPane) panes.listWidth else panes.singlePaneWidth).dp)
+            .fillMaxHeight(), contentAlignment = Alignment.TopCenter) {
+            Box(Modifier.widthIn(max = 760.dp).fillMaxSize()) { threadList() }
+        }
+        if (panes.isTwoPane) {
             Spacer(Modifier.width(panes.gutterWidth.dp).fillMaxHeight()
                 .background(MaterialTheme.colorScheme.outlineVariant))
             Box(Modifier.weight(1f).fillMaxHeight()
@@ -679,11 +715,6 @@ internal fun ThreadRouteContent(
                         modifier = Modifier.padding(top = 8.dp))
                 }
             }
-        }
-    } else {
-        PaneContent(panes, safeSingle = true) {
-            ThreadListScreen(nav, viewModel = viewModel, root = root,
-                onOpenBoard = onOpenBoard, onShowBoards = onShowBoards)
         }
     }
 }

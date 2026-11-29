@@ -13,9 +13,26 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [28])
+@Config(sdk = [28], application = android.app.Application::class)
 class AccountProfileTest {
-    private val prefs = UserPreferences(ApplicationProvider.getApplicationContext<Context>())
+    private val prefs = testUserPreferences(ApplicationProvider.getApplicationContext<Context>())
+
+    @Test fun legacySecretsMigrateTogetherAndCanReopen() = kotlinx.coroutines.runBlocking {
+        val cid = androidx.datastore.preferences.core.stringPreferencesKey("cid")
+        val accounts = androidx.datastore.preferences.core.stringPreferencesKey("accounts")
+        val state = kotlinx.coroutines.flow.MutableStateFlow(
+            androidx.datastore.preferences.core.preferencesOf(cid to "legacy-token", accounts to "legacy-accounts"))
+        val store = object : androidx.datastore.core.DataStore<androidx.datastore.preferences.core.Preferences> {
+            override val data = state
+            override suspend fun updateData(transform: suspend (androidx.datastore.preferences.core.Preferences) ->
+                androidx.datastore.preferences.core.Preferences) = transform(state.value).also { state.value = it }
+        }
+        val secured = CredentialPreferences(store, testAccountCipher)
+        assertEquals("legacy-token", secured.data.first()[cid])
+        check(state.value[cid] == null && state.value[accounts] == null)
+        check(state.value.asMap().values.none { it.toString().contains("legacy") })
+        assertEquals("legacy-accounts", CredentialPreferences(store, testAccountCipher).data.first()[accounts])
+    }
 
     @Test fun oldLoginCanGainProfileWithoutChangingSessionRevision() = runBlocking {
         prefs.saveAuth("profile-old-101", "fixture-cid-101", "")

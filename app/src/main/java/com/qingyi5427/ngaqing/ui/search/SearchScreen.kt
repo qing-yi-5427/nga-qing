@@ -2,6 +2,7 @@ package com.qingyi5427.ngaqing.ui.search
 
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -19,7 +20,9 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
@@ -27,6 +30,8 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.AssistChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -34,9 +39,12 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -44,6 +52,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.platform.testTag
@@ -65,15 +75,29 @@ fun SearchScreen(
     nav: NavHostController,
     fid: String?,
     stid: String?,
-    viewModel: SearchViewModel = hiltViewModel()
+    viewModel: SearchViewModel = hiltViewModel(),
+    scopeName: String? = null,
+    initialQuery: String? = null
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
-    var query by rememberSaveable { mutableStateOf("") }
+    var query by rememberSaveable { mutableStateOf(initialQuery.orEmpty()) }
+    val hasBoard = !fid.isNullOrBlank() || !stid.isNullOrBlank()
+    var searchBoard by rememberSaveable(fid, stid) { mutableStateOf(hasBoard) }
+    LaunchedEffect(viewModel, initialQuery) {
+        if (searchBoard && !initialQuery.isNullOrBlank() && query == initialQuery &&
+            viewModel.uiState.value is SearchUiState.Empty) {
+            viewModel.search(initialQuery, fid, stid)
+        }
+    }
+    val listState = rememberLazyListState()
+    LaunchedEffect(state is SearchUiState.Loading) {
+        if (state is SearchUiState.Loading) listState.requestScrollToItem(0)
+    }
     val keyboardController = LocalSoftwareKeyboardController.current
     val compactHeight = LocalConfiguration.current.screenHeightDp < 480 ||
         WindowInsets.ime.getBottom(LocalDensity.current) > 0
     val submit: () -> Unit = {
-        viewModel.search(query, fid, stid)
+        viewModel.search(query, fid.takeIf { searchBoard }, stid.takeIf { searchBoard })
         keyboardController?.hide()
         Unit
     }
@@ -85,7 +109,7 @@ fun SearchScreen(
                 .background(MaterialTheme.colorScheme.background)
         ) {
         AppTopBar(
-            title = if (fid.isNullOrBlank() && stid.isNullOrBlank()) "全站搜索" else "版内搜索",
+            title = if (searchBoard) "版内搜索" else "全站搜索",
             navigationIcon = {
                 IconButton(onClick = { nav.popBackStack() }) {
                     Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回")
@@ -98,7 +122,7 @@ fun SearchScreen(
         OutlinedTextField(
             value = query,
             onValueChange = { query = it },
-            placeholder = { Text(if (fid.isNullOrBlank() && stid.isNullOrBlank()) "搜索主题" else "在当前版块搜索") },
+            placeholder = { Text(if (searchBoard) "搜索版内主题" else "搜索主题或版块") },
             leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
             trailingIcon = {
                 Row {
@@ -127,6 +151,35 @@ fun SearchScreen(
             modifier = Modifier.fillMaxWidth().testTag("search-field")
         )
         }
+        if (hasBoard) {
+            Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
+                FilterChip(
+                    selected = searchBoard,
+                    onClick = {
+                        if (!searchBoard) {
+                            searchBoard = true
+                            viewModel.search(query, fid, stid)
+                        }
+                    },
+                    label = { Text(scopeName?.takeIf { it.isNotBlank() } ?: "当前版块", maxLines = 1,
+                        overflow = TextOverflow.Ellipsis) },
+                    modifier = Modifier.weight(1f, fill = false).padding(end = 8.dp)
+                )
+                FilterChip(
+                    selected = !searchBoard,
+                    onClick = {
+                        if (searchBoard) {
+                            searchBoard = false
+                            viewModel.search(query)
+                        }
+                    },
+                    label = { Text("全站") }
+                )
+            }
+        }
+        if (!searchBoard) {
+            DirectorySearchResults(query, nav, viewModel, searchWithinMatches = state is SearchUiState.Error)
+        }
         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
         Box(Modifier.weight(1f)) {
             when (val current = state) {
@@ -134,14 +187,15 @@ fun SearchScreen(
                 is SearchUiState.Loading -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                     CircularProgressIndicator()
                 }
-                is SearchUiState.Error -> SearchError(current.msg, submit)
+                is SearchUiState.Error -> SearchError(current.msg, viewModel::retry)
                 is SearchUiState.Success -> {
                     if (current.threads.isEmpty()) {
                         SearchMessage("没有找到相关主题", "试试更短的关键词，或检查当前搜索范围。")
                     } else {
-                        LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(vertical = 4.dp)) {
+                        LazyColumn(Modifier.fillMaxSize(), state = listState,
+                            contentPadding = PaddingValues(vertical = 4.dp)) {
                             item(key = "result-summary", contentType = "result-summary") {
-                                Text("找到 ${current.threads.size} 篇讨论",
+                                Text("已显示 ${current.threads.size} 篇讨论",
                                     style = MaterialTheme.typography.labelLarge,
                                     color = MaterialTheme.colorScheme.primary,
                                     modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 14.dp))
@@ -169,6 +223,11 @@ fun SearchScreen(
                                     modifier = Modifier.padding(start = 16.dp)
                                 )
                             }
+                            if (current.hasMore) {
+                                item(key = "search-more") {
+                                    SearchMoreRow(current, viewModel::loadMore)
+                                }
+                            }
                         }
                     }
                 }
@@ -179,8 +238,66 @@ fun SearchScreen(
 }
 
 @Composable
+private fun DirectorySearchResults(
+    query: String,
+    nav: NavHostController,
+    viewModel: SearchViewModel,
+    searchWithinMatches: Boolean
+) {
+    val directory by viewModel.boardDirectory.collectAsStateWithLifecycle()
+    LaunchedEffect(viewModel) { viewModel.loadBoardDirectory() }
+    when (val current = directory) {
+        BoardDirectoryState.Loading -> Unit
+        BoardDirectoryState.Unavailable -> if (query.isNotBlank()) {
+            TextButton(onClick = viewModel::loadBoardDirectory, modifier = Modifier.padding(horizontal = 12.dp)) {
+                Text("版块目录加载失败 · 重试")
+            }
+        }
+        is BoardDirectoryState.Ready -> {
+            val matches = remember(current.groups, query) { matchBoards(current.groups, query) }
+            if (matches.isNotEmpty()) {
+                Text(if (searchWithinMatches) "在匹配版块中搜索" else "匹配版块",
+                    style = MaterialTheme.typography.labelMedium,
+                    modifier = Modifier.padding(horizontal = 16.dp))
+                LazyRow(Modifier.fillMaxWidth(), contentPadding = PaddingValues(horizontal = 16.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    items(matches, key = { it.stid?.let { id -> "stid:$id" } ?: "fid:${it.fid}" }) { board ->
+                        AssistChip(
+                            onClick = {
+                                val route = if (searchWithinMatches) {
+                                    Routes.searchRoute(board.fid, board.stid, board.name, query.trim())
+                                } else Routes.threadRoute(board.fid, board.name, board.stid)
+                                nav.navigate(route)
+                            },
+                            modifier = if (searchWithinMatches) {
+                                Modifier.semantics { contentDescription = "在${board.name}搜索" }
+                            } else Modifier,
+                            label = { Text(board.name, maxLines = 1, overflow = TextOverflow.Ellipsis) }
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+internal fun SearchMoreRow(state: SearchUiState.Success, onLoadMore: () -> Unit) {
+    Column(Modifier.fillMaxWidth().padding(12.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+        if (state.loadingMore) {
+            CircularProgressIndicator()
+        } else {
+            state.moreError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+            TextButton(onClick = onLoadMore) {
+                Text(if (state.moreError == null) "加载更多" else "重试加载更多")
+            }
+        }
+    }
+}
+
+@Composable
 private fun SearchHint() {
-    SearchMessage("搜索主题", "输入标题关键词，按键盘搜索键开始。")
+    SearchMessage("搜索主题", "输入关键词，按键盘搜索键开始。")
 }
 
 @Composable

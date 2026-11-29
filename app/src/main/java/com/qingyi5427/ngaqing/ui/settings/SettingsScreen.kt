@@ -1,5 +1,13 @@
 package com.qingyi5427.ngaqing.ui.settings
 
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.platform.LocalContext
+import android.text.format.Formatter
+import coil.imageLoader
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.Dispatchers
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -308,17 +316,10 @@ fun SettingsScreen(nav: NavHostController, viewModel: SettingsViewModel = hiltVi
             }
             item {
                 SettingSection("存储", "离线缓存") {
-                    Text(
-                        "主题列表、帖子和搜索结果会保留 14 天，在网络不可用时自动显示。",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    TextButton(onClick = viewModel::clearOfflineCache, modifier = Modifier.heightIn(min = 48.dp)) {
-                        Text("清理离线缓存")
-                    }
+                    CacheControls(activeUid, viewModel)
                 }
             }
-            item {
+            if (activeUid.isNotBlank()) item {
                 TextButton(
                     onClick = { confirmLogout = true },
                     modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(top = 8.dp)
@@ -349,6 +350,57 @@ fun SettingsScreen(nav: NavHostController, viewModel: SettingsViewModel = hiltVi
                 }
             }
         )
+    }
+}
+
+@OptIn(coil.annotation.ExperimentalCoilApi::class)
+@Composable
+private fun CacheControls(uid: String, model: SettingsViewModel) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var usage by remember(uid) { mutableStateOf(emptyMap<String, Long>()) }
+    var confirm by remember(uid) { mutableStateOf<String?>(null) }
+    var busy by remember(uid) { mutableStateOf(false) }
+    var message by remember(uid) { mutableStateOf("") }
+    suspend fun refresh() {
+        usage = model.cacheUsage(uid) + ("图片" to (context.imageLoader.diskCache?.size ?: 0L))
+    }
+    LaunchedEffect(uid) {
+        try { refresh() } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+        catch (e: Exception) { message = "无法读取缓存用量" }
+    }
+    Text("正文与提醒保留至手动清理。列表与搜索会定期清理超过 14 天的记录。")
+    usage["响应数据"]?.let { Text("当前账号响应数据 · " + Formatter.formatFileSize(context, it)) }
+    for (kind in listOf("主题正文", "浏览历史", "消息提醒", "列表与搜索", "图片")) {
+        val value = usage[kind]
+        val detail = when {
+            value == null -> ""
+            kind == "图片" -> "（所有账号） · " + Formatter.formatFileSize(context, value)
+            else -> " · ${value} 项"
+        }
+        TextButton(enabled = !busy, onClick = { confirm = kind }) { Text("清理" + kind + detail) }
+    }
+    if (message.isNotBlank()) Text(message)
+    confirm?.let { kind ->
+        AlertDialog(onDismissRequest = { confirm = null }, title = { Text("清理${kind}？") },
+            text = { Text(if (kind == "图片") "将清空所有账号共用的图片缓存。" else "将移除当前账号的${kind}记录。") },
+            confirmButton = { TextButton(onClick = {
+                confirm = null
+                busy = true
+                scope.launch {
+                    try {
+                        if (kind == "图片") {
+                            context.imageLoader.memoryCache?.clear()
+                            withContext(Dispatchers.IO) { context.imageLoader.diskCache?.clear() }
+                        } else model.clearGroup(uid, kind)
+                        refresh()
+                        message = "已清理" + kind
+                    } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+                    catch (e: Exception) { message = "清理失败，请重试" }
+                    finally { busy = false }
+                }
+            }) { Text("清理") } },
+            dismissButton = { TextButton(onClick = { confirm = null }) { Text("取消") } })
     }
 }
 

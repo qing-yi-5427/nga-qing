@@ -122,6 +122,11 @@ fun DiscoverScreen(nav: NavHostController, viewModel: DiscoverViewModel = hiltVi
                     )
                     is DiscoverState.Ready -> BoxWithConstraints(Modifier.fillMaxSize()) {
                         val wide = policy.homeTwoRegions && maxWidth >= 680.dp
+                        val openDiscussions = {
+                            val board = current.discussionBoard
+                            nav.navigate(if (board == null) Routes.BOARDS
+                                else Routes.threadRoute(board.fid, board.name, board.stid))
+                        }
                         val onDiscussion: (ThreadItem) -> Unit = { item ->
                             current.discussionBoard?.let { board ->
                                 // Keep the source topic-list entry for the wide reading pane.
@@ -139,19 +144,9 @@ fun DiscoverScreen(nav: NavHostController, viewModel: DiscoverViewModel = hiltVi
                                     LazyColumn(Modifier.weight(0.58f).fillMaxHeight(),
                                         state = wideDiscussionListState,
                                         contentPadding = PaddingValues(bottom = bottom)) {
-                                        item { SectionHeading("正在讨论", "查看全部") {
-                                            current.discussionBoard?.let { board ->
-                                                nav.navigate(Routes.threadRoute(board.fid, board.name, board.stid))
-                                            }
-                                        } }
-                                        if (current.fromCache) item {
-                                            Text("显示离线缓存 · 点此刷新", color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                style = MaterialTheme.typography.labelMedium,
-                                                modifier = Modifier.clickable(onClick = viewModel::refresh).padding(bottom = 8.dp))
-                                        }
-                                        if (current.discussions.isEmpty()) {
-                                            item { InlineState(discoverErrorText(current.discussionError ?: "暂无讨论"), viewModel::refresh) }
-                                        } else item {
+                                        item { SectionHeading("正在讨论", "查看全部", openDiscussions) }
+                                        item { DiscussionStatus(current, viewModel::refresh) }
+                                        if (current.discussions.isNotEmpty()) item {
                                             DiscussionGroup(current.discussions.take(16), policy.mediumComfortTypography,
                                                 onDiscussion)
                                         }
@@ -191,19 +186,9 @@ fun DiscoverScreen(nav: NavHostController, viewModel: DiscoverViewModel = hiltVi
                                 item { ContinueReading(history.firstOrNull(),
                                     onOpen = { tid -> nav.navigate(Routes.postRoute(tid)) },
                                     onHistory = { nav.navigate(Routes.HISTORY) }) }
-                                item { SectionHeading("正在讨论", "查看全部") {
-                                    current.discussionBoard?.let { board ->
-                                        nav.navigate(Routes.threadRoute(board.fid, board.name, board.stid))
-                                    }
-                                } }
-                                if (current.fromCache) item {
-                                    Text("显示离线缓存 · 点此刷新", color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        style = MaterialTheme.typography.labelMedium,
-                                        modifier = Modifier.clickable(onClick = viewModel::refresh).padding(bottom = 8.dp))
-                                }
-                                if (current.discussions.isEmpty()) {
-                                    item { InlineState(discoverErrorText(current.discussionError ?: "暂无讨论"), viewModel::refresh) }
-                                } else item {
+                                item { SectionHeading("正在讨论", "查看全部", openDiscussions) }
+                                item { DiscussionStatus(current, viewModel::refresh) }
+                                if (current.discussions.isNotEmpty()) item {
                                     DiscussionGroup(current.discussions.take(16), policy.mediumComfortTypography,
                                         onDiscussion)
                                 }
@@ -216,6 +201,28 @@ fun DiscoverScreen(nav: NavHostController, viewModel: DiscoverViewModel = hiltVi
                 AppBottomBar(nav, Routes.DISCOVER, visible = dockState.visible)
             }
     }
+}
+
+@Composable
+private fun DiscussionStatus(state: DiscoverState.Ready, onRefresh: () -> Unit) {
+    val message = when {
+        state.discussionLoading -> "正在加载讨论…"
+        state.fromCache -> "显示离线缓存 · 点此刷新"
+        state.discussions.isNotEmpty() && state.discussionError != null -> "刷新失败 · 仍显示上次的讨论"
+        state.discussions.isEmpty() -> {
+            val error = state.discussionError
+            val detail = if (error?.contains("HTTP 403", ignoreCase = true) == true) {
+                "当前无法加载该版块的讨论"
+            } else discoverErrorText(error ?: "暂无讨论")
+            InlineState(detail, onRefresh)
+            return
+        }
+        else -> return
+    }
+    Text(message, color = MaterialTheme.colorScheme.onSurfaceVariant,
+        style = MaterialTheme.typography.labelMedium,
+        modifier = Modifier.then(if (state.discussionLoading) Modifier else Modifier.clickable(onClick = onRefresh))
+            .padding(bottom = 8.dp))
 }
 
 @Composable
@@ -243,7 +250,7 @@ private fun DiscoverMasthead(comfortable: Boolean, onSearch: () -> Unit,
                 fontWeight = FontWeight.Medium, color = MaterialTheme.colorScheme.primary)
             Spacer(Modifier.weight(1f))
             IconButton(onClick = onSearch, modifier = Modifier.size(48.dp)) {
-                Icon(Icons.Filled.Search, contentDescription = "搜索帖子、版块与用户",
+                Icon(Icons.Filled.Search, contentDescription = "搜索主题与版块",
                     tint = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.size(22.dp))
             }

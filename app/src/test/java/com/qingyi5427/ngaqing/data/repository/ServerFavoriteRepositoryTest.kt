@@ -1,5 +1,6 @@
 package com.qingyi5427.ngaqing.data.repository
 
+import com.qingyi5427.ngaqing.data.local.testUserPreferences
 import android.content.Context
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
@@ -29,12 +30,12 @@ import org.robolectric.annotation.Config
 import retrofit2.Response
 
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [28])
+@Config(sdk = [28], application = android.app.Application::class)
 class ServerFavoriteRepositoryTest {
     private val context = ApplicationProvider.getApplicationContext<Context>()
     private val db = Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java)
         .allowMainThreadQueries().build()
-    private val prefs = UserPreferences(context)
+    private val prefs = testUserPreferences(context)
     private val api = mockk<NgaApi>()
     private val signed = mockk<SignedFavoriteApi>()
     private val signedMemberships = mutableSetOf<Pair<String, String>>()

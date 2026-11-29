@@ -37,6 +37,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.outlined.History
+import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.Notifications
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -79,7 +80,8 @@ import androidx.compose.ui.layout.ContentScale
 fun ProfileScreen(
     nav: NavHostController,
     root: RootViewModel = hiltViewModel(),
-    onAvatarLoadError: ((Throwable) -> Unit)? = null
+    onAvatarLoadError: ((Throwable) -> Unit)? = null,
+    hasDrafts: Boolean = false
 ) {
     val display by root.accountDisplay.collectAsStateWithLifecycle()
     val profileLoad by root.profileLoad.collectAsStateWithLifecycle()
@@ -117,17 +119,20 @@ fun ProfileScreen(
                     .padding(horizontal = margin)
                     .padding(bottom = if (hasDock) dockClearance else 24.dp)) {
                     ProfileMasthead()
+                    if (display.uid.isBlank()) TextButton(onClick = { nav.navigate(Routes.LOGIN) }) {
+                        Text("登录 NGA")
+                    }
                     if (sideBySide) {
                         Row(horizontalArrangement = Arrangement.spacedBy(18.dp)) {
                             ProfileIdentity(display, profileLoad, { root.refreshOwnProfile() },
                                 onAvatarLoadError, Modifier.weight(0.39f).heightIn(min = 260.dp))
-                            ProfileEntries(nav, Modifier.weight(0.61f))
+                            ProfileEntries(nav, Modifier.weight(0.61f), hasDrafts)
                         }
                     } else {
                         ProfileIdentity(display, profileLoad, { root.refreshOwnProfile() },
                             onAvatarLoadError, Modifier.fillMaxWidth())
                         Spacer(Modifier.height(18.dp))
-                        ProfileEntries(nav, Modifier.fillMaxWidth())
+                        ProfileEntries(nav, Modifier.fillMaxWidth(), hasDrafts)
                     }
                 }
             }
@@ -237,7 +242,7 @@ private fun ProfileIdentity(
 }
 
 @Composable
-private fun ProfileEntries(nav: NavHostController, modifier: Modifier) {
+private fun ProfileEntries(nav: NavHostController, modifier: Modifier, hasDrafts: Boolean) {
     Column(modifier.testTag("profile-entries")) {
         Text("我的内容", style = MaterialTheme.typography.titleMedium,
             fontWeight = FontWeight.SemiBold,
@@ -252,6 +257,10 @@ private fun ProfileEntries(nav: NavHostController, modifier: Modifier) {
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
             ProfileRow("浏览历史", "接着阅读看过的帖子", Icons.Outlined.History) {
                 nav.navigate(Routes.HISTORY)
+            }
+            if (hasDrafts) {
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                ProfileRow("草稿", "继续编辑", Icons.Outlined.Edit) { nav.navigate(Routes.DRAFTS) }
             }
         }
         Spacer(Modifier.height(24.dp))

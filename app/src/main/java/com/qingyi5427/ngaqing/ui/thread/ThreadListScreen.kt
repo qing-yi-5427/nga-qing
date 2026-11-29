@@ -1,5 +1,7 @@
 package com.qingyi5427.ngaqing.ui.thread
 
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -81,6 +83,7 @@ import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
@@ -94,6 +97,10 @@ import androidx.navigation.NavHostController
 import com.qingyi5427.ngaqing.data.model.ThreadItem
 import com.qingyi5427.ngaqing.data.model.Board
 import com.qingyi5427.ngaqing.ui.Routes
+import com.qingyi5427.ngaqing.ui.NgaMotion
+import com.qingyi5427.ngaqing.ui.loadedSurfaceFade
+import com.qingyi5427.ngaqing.ui.rememberLoadedContentAlpha
+import com.qingyi5427.ngaqing.ui.scrollToItemWithMotion
 import com.qingyi5427.ngaqing.ui.adaptive.LocalV8LayoutPolicy
 import androidx.compose.ui.unit.sp
 import com.qingyi5427.ngaqing.ui.board.boardIdentityKey
@@ -142,6 +149,7 @@ fun ThreadListScreen(
     val isFavoriteBoard by viewModel.isFavoriteBoard.collectAsStateWithLifecycle()
     val headerHiddenFraction by viewModel.headerHiddenFraction.collectAsStateWithLifecycle()
     val visitedTids by viewModel.visitedTids.collectAsStateWithLifecycle()
+    val boardName = remember(viewModel.name) { stripHtml(viewModel.name) }
     // The same list appears in its own destination and beside a post. The ViewModel's
     // SavedStateHandle is the single scroll source, avoiding two stale saveable snapshots.
     val listState = remember(viewModel) {
@@ -227,7 +235,7 @@ fun ThreadListScreen(
                     Modifier.weight(1f).clickable {
                         viewModel.setHeaderHiddenFraction(0f)
                         if (listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 0) {
-                            scope.launch { listState.animateScrollToItem(0) }
+                            scope.launch { listState.scrollToItemWithMotion(0) }
                         }
                         if (onShowBoards != null) onShowBoards()
                         else if (headerHiddenFraction == 0f) nav.popBackStack()
@@ -257,7 +265,7 @@ fun ThreadListScreen(
                             Icon(Icons.Filled.KeyboardArrowDown, null,
                                 Modifier.size(14.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
-                        Text("${stripHtml(viewModel.name)} · 主题列表",
+                        Text("$boardName · 主题列表",
                             fontSize = 11.sp, lineHeight = 15.sp,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -308,7 +316,7 @@ fun ThreadListScreen(
                         .testTag("thread-header")
                 ) {
                     ForumLevelNavigation(
-                        boardName = stripHtml(viewModel.name),
+                        boardName = boardName,
                         alongsideReader = alongsideReader,
                         subBoards = subBoards,
                         selectedBoardKey = boardIdentityKey(viewModel.fid, viewModel.stid),
@@ -323,7 +331,9 @@ fun ThreadListScreen(
                                 scope.launch { listState.scrollToItem(0) }
                             }
                         },
-                        onSearch = { nav.navigate(Routes.searchRoute(viewModel.fid, viewModel.stid)) },
+                        onSearch = {
+                            nav.navigate(Routes.searchRoute(viewModel.fid, viewModel.stid, boardName))
+                        },
                         onRecommendedChange = { enabled ->
                             if (enabled != recommendedOnly) {
                                 viewModel.setRecommendedOnly(enabled)
@@ -344,15 +354,18 @@ fun ThreadListScreen(
                 },
                 modifier = Modifier.testTag("thread-list-viewport")
             ) {
+                val loadedAlpha = rememberLoadedContentAlpha(state is ThreadUiState.Success)
                 when (val current = state) {
                     is ThreadUiState.Loading -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                         CircularProgressIndicator()
                     }
                     is ThreadUiState.Error -> LoadError(current.msg, viewModel::loadInitial)
                     is ThreadUiState.Success -> {
-                        val filtered = current.threads.filterNot { thread ->
-                            blockedUsers.contains(thread.author) ||
-                                blockedKeywords.any { thread.subject.contains(it, ignoreCase = true) }
+                        val filtered = remember(current.threads, blockedUsers, blockedKeywords) {
+                            current.threads.filterNot { thread ->
+                                blockedUsers.contains(thread.author) ||
+                                    blockedKeywords.any { thread.subject.contains(it, ignoreCase = true) }
+                            }
                         }
                         if (filtered.isEmpty()) {
                             NgaStatePanel(
@@ -362,6 +375,7 @@ fun ThreadListScreen(
                         } else {
                             LazyColumn(
                                 Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surface)
+                                    .loadedSurfaceFade(loadedAlpha, MaterialTheme.colorScheme.surface)
                                     .testTag("thread-lazy-list"),
                                 state = listState,
                                 contentPadding = PaddingValues(bottom = if (alongsideReader) 12.dp else 96.dp)
@@ -500,7 +514,7 @@ private fun ForumLevelNavigation(
         ) {
             Icon(Icons.Filled.Search, contentDescription = null, modifier = Modifier.size(17.dp),
                 tint = MaterialTheme.colorScheme.onSurfaceVariant)
-            Text("搜索主题与用户", style = MaterialTheme.typography.bodySmall,
+            Text("搜索版内主题", style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         Row(
@@ -612,17 +626,27 @@ private fun ThreadRow(
     compactPane: Boolean,
     onClick: () -> Unit
 ) {
-    val selectedAccent = MaterialTheme.colorScheme.primary
+    val selection = remember { Animatable(0f) }
+    LaunchedEffect(selected) {
+        val target = if (selected) 1f else 0f
+        if (selection.value != target) selection.animateTo(target, tween(NgaMotion.StateMillis))
+    }
+    val rowBackground = if (compactPane) MaterialTheme.colorScheme.background
+        else MaterialTheme.colorScheme.surface
+    val selectedBackground = MaterialTheme.colorScheme.primaryContainer
+    val accent = MaterialTheme.colorScheme.primary
     val comfortable = LocalV8LayoutPolicy.current.mediumComfortTypography && !compactPane
     val author = formatAuthorName(item.author)
     val horizontal = if (compactPane) 12.dp else 21.dp
     Column(
         Modifier.fillMaxWidth()
-            .background(if (selected) MaterialTheme.colorScheme.primaryContainer
-                else if (compactPane) MaterialTheme.colorScheme.background
-                else MaterialTheme.colorScheme.surface)
             .drawBehind {
-                if (selected) drawRect(selectedAccent, size = androidx.compose.ui.geometry.Size(3.dp.toPx(), size.height))
+                val fraction = selection.value
+                drawRect(lerp(rowBackground, selectedBackground, fraction))
+                if (fraction > 0f) {
+                    drawRect(accent, alpha = fraction,
+                        size = androidx.compose.ui.geometry.Size(3.dp.toPx(), size.height))
+                }
             }
             .semantics { this.selected = selected }
             .clickable(onClick = onClick)

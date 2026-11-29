@@ -33,10 +33,9 @@ enum class ReadingDockMode { AUTO, BOOKS }
 private val Context.dataStore by preferencesDataStore("user_prefs")
 
 @Singleton
-class UserPreferences @Inject constructor(
-    @ApplicationContext context: Context
-) {
-    private val ds = context.dataStore
+class UserPreferences internal constructor(private val ds: androidx.datastore.core.DataStore<androidx.datastore.preferences.core.Preferences>) {
+    @Inject constructor(@ApplicationContext context: Context, cipher: AccountCipher) :
+        this(CredentialPreferences(context.dataStore, cipher))
     private val preferenceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     @Volatile private var cachedRequestPreferences: RequestPreferences? = null
 

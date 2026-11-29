@@ -1,11 +1,13 @@
 package com.qingyi5427.ngaqing.data.remote
 
 import com.qingyi5427.ngaqing.data.local.RequestPreferences
+import okhttp3.ResponseBody
 import retrofit2.http.Field
 import retrofit2.http.FormUrlEncoded
 import retrofit2.http.GET
 import retrofit2.http.POST
 import retrofit2.http.Query
+import retrofit2.http.Streaming
 import retrofit2.http.Tag
 import retrofit2.Response
 
@@ -17,6 +19,14 @@ interface NgaApi {
         @Query("__output") output: Int = 8,
         @Tag session: RequestPreferences? = null
     ): String
+
+    @Streaming
+    @GET("read.php")
+    suspend fun locatePost(
+        @Query("pid") pid: String,
+        @Query("to") redirect: Int = 1,
+        @Tag session: RequestPreferences? = null
+    ): Response<ResponseBody>
 
     @GET("thread.php")
     suspend fun threadList(
@@ -44,13 +54,33 @@ interface NgaApi {
         @Tag session: RequestPreferences? = null
     ): String
 
-    @GET("forum.php")
-    suspend fun search(
-        @Query("__output") output: Int = 8,
+    @FormUrlEncoded
+    @POST("read.php")
+    suspend fun readXml(
+        @Query("tid") tid: String,
+        @Query("page") page: Int,
+        @Query("authorid") authorId: String?,
+        @Query("lite") lite: String? = null,
+        @Query("__output") output: Int? = null,
+        @Query("__inchst") charset: String = "UTF8",
+        @Field("access_uid") uid: String,
+        @Field("access_token") token: String,
+        @Tag session: RequestPreferences
+    ): String
+
+    @FormUrlEncoded
+    @POST("thread.php")
+    suspend fun searchTopics(
         @Query("key") key: String,
-        @Query("fid") fid: String? = null,
-        @Query("stid") stid: String? = null,
-        @Tag session: RequestPreferences? = null
+        @Query("fid") fid: String?,
+        @Query("stid") stid: String?,
+        @Query("page") page: Int,
+        @Query("content") searchContent: Int? = null,
+        @Query("lite") lite: String = "xml",
+        @Query("__inchst") charset: String = "UTF8",
+        @Field("access_uid") uid: String,
+        @Field("access_token") token: String,
+        @Tag session: RequestPreferences
     ): String
 
     /** 发回复：post.php?__lib=post&__act=reply */
@@ -99,8 +129,9 @@ interface NgaApi {
     suspend fun messages(
         @Query("__lib") lib: String = "message",
         @Query("__act") act: String = "message",
-        @Query("action") action: String = "list",
+        @Query("act") action: String = "list",
         @Query("page") page: Int = 1,
+        @Query("mid") messageId: String? = null,
         @Query("__output") output: Int = 8,
         @Tag session: RequestPreferences? = null
     ): String

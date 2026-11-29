@@ -64,6 +64,7 @@ fun NewTopicScreen(
 ) {
     val draft by viewModel.draft.collectAsStateWithLifecycle()
     val draftLoaded by viewModel.draftLoaded.collectAsStateWithLifecycle()
+    val draftFeedback by viewModel.draftFeedback.collectAsStateWithLifecycle()
     val publishing by viewModel.publishing.collectAsStateWithLifecycle()
     val result by viewModel.result.collectAsStateWithLifecycle()
     val publishSucceeded by viewModel.publishSucceeded.collectAsStateWithLifecycle()
@@ -127,11 +128,14 @@ fun NewTopicScreen(
                     style = MaterialTheme.typography.labelLarge,
                     color = MaterialTheme.colorScheme.primary
                 )
-                if (!draftLoaded) Text(
-                    "正在载入草稿…",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
+                if (!draftLoaded) {
+                    if (draftFeedback == DraftFeedback.RestoreFailed) {
+                        TextButton(onClick = viewModel::loadDraft) { Text("草稿读取失败 · 重试") }
+                    } else {
+                        Text("正在载入草稿…", style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                }
                 submitError?.let { message ->
                     NgaOutlinedCard(Modifier.fillMaxWidth()) {
                         Text("发布未完成", style = MaterialTheme.typography.titleMedium)
@@ -187,13 +191,19 @@ fun NewTopicScreen(
                         }
                     }
                 )
-                Row(Modifier.fillMaxWidth()) {
+                if (draftLoaded) Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     Text(
-                        if (publishing) "正在提交，请稍候" else "标题和正文会自动保存为草稿",
+                        if (publishing) "正在提交，请稍候" else draftFeedback.label,
                         style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        color = if (draftFeedback == DraftFeedback.SaveFailed) MaterialTheme.colorScheme.error
+                            else MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.weight(1f)
                     )
-                    Spacer(Modifier.weight(1f))
+                    if (draftFeedback == DraftFeedback.SaveFailed && !publishing) {
+                        TextButton(onClick = { viewModel.saveDraft(subject, content, immediate = true) }) {
+                            Text("重试保存")
+                        }
+                    }
                 }
             }
             NgaGlassSurface(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp)) {

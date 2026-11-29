@@ -61,9 +61,9 @@ class SettingsViewModel @Inject constructor(
         viewModelScope.launch { prefs.setReadingDockMode(mode) }
     }
 
-    fun clearOfflineCache() {
-        viewModelScope.launch { repo.clearResponseCache() }
-    }
+    suspend fun cacheUsage(uid: String) = repo.cacheUsage(uid)
+
+    suspend fun clearGroup(uid: String, kind: String) = repo.clearGroup(uid, kind)
 
     fun switchAccount(uid: String) {
         viewModelScope.launch { loginHelper.switchAccount(uid) }

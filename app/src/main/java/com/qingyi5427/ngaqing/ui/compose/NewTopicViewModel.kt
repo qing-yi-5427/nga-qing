@@ -13,6 +13,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.Dispatchers
@@ -46,6 +47,8 @@ class NewTopicViewModel @Inject constructor(
     val draft: StateFlow<DraftEntity?> = _draft.asStateFlow()
     private val _draftLoaded = MutableStateFlow(false)
     val draftLoaded: StateFlow<Boolean> = _draftLoaded.asStateFlow()
+    private val _draftFeedback = MutableStateFlow(DraftFeedback.Idle)
+    internal val draftFeedback = _draftFeedback.asStateFlow()
     private val _publishing = MutableStateFlow(false)
     val publishing: StateFlow<Boolean> = _publishing.asStateFlow()
     private val _result = MutableStateFlow<String?>(null)
@@ -58,16 +61,32 @@ class NewTopicViewModel @Inject constructor(
     @Volatile private var draftVersion = 0L
 
     init {
+        loadDraft()
+    }
+
+    fun loadDraft() {
+        if (_draftLoaded.value) return
         viewModelScope.launch {
             val owner = repo.captureSession()
             session = owner
-            _draft.value = repo.draft(draftKey, owner)
-            _draftLoaded.value = true
+            _draftFeedback.value = DraftFeedback.Idle
+            try {
+                _draft.value = repo.draft(draftKey, owner)
+                if (_draft.value != null) _draftFeedback.value = DraftFeedback.Restored
+                _draftLoaded.value = true
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w("NgaDraft", "主题草稿读取失败", e)
+                _draftFeedback.value = DraftFeedback.RestoreFailed
+            }
         }
     }
 
     fun saveDraft(subject: String, content: String, immediate: Boolean = false) {
         if (_publishSucceeded.value || !_draftLoaded.value) return
+        if (subject.isBlank() && content.isBlank() && _draft.value == null &&
+            _draftFeedback.value == DraftFeedback.Idle) return
         val item = DraftEntity(
             key = draftKey,
             kind = "new",
@@ -77,6 +96,7 @@ class NewTopicViewModel @Inject constructor(
             content = content
         )
         _draft.value = item.takeUnless { subject.isBlank() && content.isBlank() }
+        _draftFeedback.value = DraftFeedback.Saving
         draftJob?.cancel()
         val version = ++draftVersion
         draftJob = draftScope.launch {
@@ -88,10 +108,18 @@ class NewTopicViewModel @Inject constructor(
                     if (subject.isBlank() && content.isBlank()) repo.deleteDraft(draftKey, owner)
                     else repo.saveDraft(item, owner)
                 }
+                withContext(Dispatchers.Main.immediate) {
+                    if (version == draftVersion) {
+                        _draftFeedback.value = if (_draft.value == null) DraftFeedback.Idle else DraftFeedback.Saved
+                    }
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 Log.w("NgaDraft", "主题草稿保存失败", e)
+                withContext(Dispatchers.Main.immediate) {
+                    if (version == draftVersion) _draftFeedback.value = DraftFeedback.SaveFailed
+                }
             }
         }
     }

@@ -91,6 +91,7 @@ import coil.compose.AsyncImage
 import com.qingyi5427.ngaqing.data.model.Board
 import com.qingyi5427.ngaqing.data.model.BoardGroup
 import com.qingyi5427.ngaqing.ui.Routes
+import com.qingyi5427.ngaqing.ui.scrollToItemWithMotion
 import com.qingyi5427.ngaqing.ui.adaptive.LocalV8LayoutPolicy
 import com.qingyi5427.ngaqing.ui.adaptive.decideV8LayoutPolicy
 import com.qingyi5427.ngaqing.ui.chrome.AppBottomBar
@@ -219,7 +220,7 @@ private fun BoardPageIntro(onSearch: () -> Unit) {
             horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             Icon(Icons.Filled.Search, contentDescription = null,
                 tint = MaterialTheme.colorScheme.outline, modifier = Modifier.size(19.dp))
-            Text("搜索帖子、版块与用户", fontSize = if (comfortable) 15.sp else 13.sp,
+            Text("搜索主题与版块", fontSize = if (comfortable) 15.sp else 13.sp,
                 lineHeight = if (comfortable) 20.sp else 18.sp,
                 color = MaterialTheme.colorScheme.outline)
         }
@@ -319,7 +320,7 @@ private fun BoardList(
     if (wideDirectory) {
         BoardDirectoryRail(sections, activeSectionKey) { section ->
             if (section.key in collapsed) collapsed = collapsed - section.key
-            dragScope.launch { listState.animateScrollToItem(section.headerIndex) }
+            dragScope.launch { listState.scrollToItemWithMotion(section.headerIndex) }
         }
         Spacer(Modifier.width(1.dp).fillMaxHeight().background(MaterialTheme.colorScheme.outlineVariant))
     }

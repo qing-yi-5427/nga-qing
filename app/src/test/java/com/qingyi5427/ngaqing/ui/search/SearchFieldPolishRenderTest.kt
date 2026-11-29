@@ -54,6 +54,7 @@ class SearchFieldPolishRenderTest {
     private fun exercise(widthDp: Int, fontScale: Float, suffix: String) {
         val vm = mockk<SearchViewModel>(relaxed = true)
         every { vm.uiState } returns MutableStateFlow<SearchUiState>(SearchUiState.Empty)
+        every { vm.boardDirectory } returns MutableStateFlow<com.qingyi5427.ngaqing.ui.search.BoardDirectoryState>(com.qingyi5427.ngaqing.ui.search.BoardDirectoryState.Ready(emptyList()))
         compose.setContent {
             val density = LocalDensity.current
             CompositionLocalProvider(LocalDensity provides Density(density.density, fontScale)) {

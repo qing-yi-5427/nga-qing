@@ -123,7 +123,7 @@ class SecondaryScreensRenderTest {
         screenshot("secondary-login-320-light-header.png")
         val loadingBounds = compose.onNodeWithText("正在准备登录环境").assertIsDisplayed()
             .getUnclippedBoundsInRoot()
-        val button = compose.onNodeWithText("完成登录").assertIsNotEnabled().assertIsDisplayed()
+        val button = compose.onNodeWithText("隐私政策").assertIsDisplayed()
         val buttonBounds = button.getUnclippedBoundsInRoot()
         check(loadingBounds.bottom <= buttonBounds.top) { "Web content overlaps login action" }
         screenshot("secondary-login-320-light-large-font.png")
@@ -131,17 +131,17 @@ class SecondaryScreensRenderTest {
         compose.runOnIdle {
             loginState.value = LoginState.Error("登录凭证未找到")
         }
-        compose.onNodeWithText("登录凭证未找到").assertIsDisplayed()
-        compose.onNodeWithText("完成登录").assertIsDisplayed()
+        compose.onNodeWithText("登录凭证未找到 · 重试").assertIsDisplayed()
+        compose.onNodeWithText("隐私政策").assertIsDisplayed()
         compose.runOnIdle {
             loginState.value = LoginState.Idle
             ready.value = true
         }
-        compose.onNodeWithText("完成登录").assertIsEnabled()
+        compose.onNodeWithText("隐私政策").assertIsEnabled()
         screenshot("secondary-login-ready-320x420.png")
         val viewportBounds = compose.onNodeWithContentDescription("NGA 登录网页区域")
             .getUnclippedBoundsInRoot()
-        val actionBounds = compose.onNodeWithText("完成登录").getUnclippedBoundsInRoot()
+        val actionBounds = compose.onNodeWithText("隐私政策").getUnclippedBoundsInRoot()
         check(viewportBounds.bottom - viewportBounds.top > 180.dp && viewportBounds.bottom <= actionBounds.top) {
             "Login viewport must occupy the short window without covering its action: $viewportBounds, $actionBounds"
         }
@@ -163,13 +163,11 @@ class SecondaryScreensRenderTest {
         }
         render(fontScale = 2f) { LoginScreen(it, viewModel = model) }
         screenshot("secondary-login-ready-320x320-2x.png")
-        compose.onNodeWithText("完成登录").assertIsDisplayed()
-        compose.onNodeWithContentDescription("登录帮助").assertIsDisplayed().performClick()
-        compose.onNodeWithText("如何登录").assertIsDisplayed()
-        compose.onNodeWithText("知道了").performClick()
+        compose.onNodeWithText("隐私政策").assertIsDisplayed()
+        compose.onNodeWithText("扫码登录").assertIsDisplayed()
         val viewportBounds = compose.onNodeWithContentDescription("NGA 登录网页区域")
             .getUnclippedBoundsInRoot()
-        val actionBounds = compose.onNodeWithText("完成登录").getUnclippedBoundsInRoot()
+        val actionBounds = compose.onNodeWithText("隐私政策").getUnclippedBoundsInRoot()
         check(viewportBounds.bottom - viewportBounds.top > 110.dp && viewportBounds.bottom <= actionBounds.top) {
             "Double-font login viewport collapsed or overlaps its action: $viewportBounds, $actionBounds"
         }
@@ -360,6 +358,7 @@ class SecondaryScreensRenderTest {
             every { tab } returns tabState
             every { state } returns contentState
             every { watched } returns watchedState
+            every { detail } returns MutableStateFlow(null)
         }
         render(mode = "dark", fontScale = 1.2f) { CommunityScreen(it, viewModel = model) }
         compose.onNodeWithText("正在加载消息").assertIsDisplayed()

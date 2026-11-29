@@ -4,9 +4,15 @@ import android.graphics.Rect
 import android.os.Bundle
 import android.os.SystemClock
 import android.view.accessibility.AccessibilityNodeInfo
+import androidx.room.Room
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import org.junit.Assert.assertTrue
+import org.junit.Assume.assumeTrue
+import com.qingyi5427.ngaqing.data.local.AppDatabase
+import com.qingyi5427.ngaqing.data.local.DraftEntity
+import com.qingyi5427.ngaqing.data.local.replyDraftKey
+import kotlinx.coroutines.runBlocking
 import org.junit.Test
 import org.junit.runner.RunWith
 
@@ -22,12 +28,76 @@ class RootReadOnlySmokeTest {
     private val targetPackage = instrumentation.targetContext.packageName
 
     @Test
+    fun profileDraftsOpenTheStoredReplyQuoteAndNewTopic() {
+        assumeTrue("Requires the separate draft test installation", targetPackage.endsWith(".drafttest"))
+        val context = instrumentation.targetContext
+        val db = Room.databaseBuilder(context, AppDatabase::class.java, AppDatabase.NAME).build()
+        val reply = DraftEntity(replyDraftKey("900", "771", false), "reply", tid = "900",
+            targetPid = "771", targetAuthor = "Fixture", targetFloor = 8,
+            content = "Fixture reply body", ownerUid = "__guest__")
+        val quote = reply.copy(key = replyDraftKey("900", "771", true), kind = "quote",
+            content = "Fixture quote body")
+        val newTopic = DraftEntity("new:12:", "new", fid = "12", subject = "Fixture new title",
+            content = "Fixture new topic", ownerUid = "__guest__")
+        val drafts = db.draftDao()
+        try {
+            runBlocking { listOf(reply, quote, newTopic).forEach { drafts.put(it) } }
+            launchTarget()
+            assertTrue("Profile control unavailable", await {
+                descendants(root()).filter { node ->
+                    node.text?.toString() == "我的" || node.contentDescription?.toString() == "我的"
+                }.mapNotNull(::clickableAncestor).firstOrNull()
+                    ?.performAction(AccessibilityNodeInfo.ACTION_CLICK) == true
+            })
+            clickExact("草稿")
+            clickExact("回复 #8 · 900")
+            assertText("回复 #8 · Fixture")
+            assertText("Fixture reply body")
+            returnFromReplyDraft()
+            clickExact("引用 #8 · 900")
+            assertText("引用 #8 · Fixture")
+            assertText("Fixture quote body")
+            assertTrue("Clear action did not become visible", await {
+                if (hasExactText("清空此草稿")) return@await true
+                descendants(root()).firstOrNull { it.isVisibleToUser && it.isScrollable }
+                    ?.performAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD)
+                false
+            })
+            clickExact("清空此草稿")
+            clickExact("清空")
+            assertText("内容会自动保存为草稿")
+            runBlocking {
+                assertTrue("The quote draft must be deleted", drafts.get("__guest__", quote.key) == null)
+                assertTrue("The reply draft must be retained", drafts.get("__guest__", reply.key) != null)
+            }
+            returnFromReplyDraft()
+            clickExact("Fixture new title")
+            assertText("Fixture new title")
+            assertText("Fixture new topic")
+        } finally {
+            runBlocking { listOf(reply, quote, newTopic).forEach { drafts.delete("__guest__", it.key) } }
+            db.close()
+        }
+    }
+
+    private fun returnFromReplyDraft() {
+        clickExact("取消")
+        assertTrue("Reply sheet did not dismiss", await { !hasExactText("取消") })
+        if (await { hasDescription("返回") || hasExactText("返回") } && hasDescription("返回")) {
+            clickExact("返回", contentDescription = true)
+        } else {
+            clickExact("返回")
+        }
+        assertText("草稿")
+    }
+
+    @Test
     fun fourTabsAndReadOnlyRoutesOnExistingSession() {
         launchTarget()
 
         clickBottomTab("版块")
         assertText("按兴趣找到想看的讨论")
-        clickExact("搜索帖子、版块与用户")
+        clickExact("搜索主题与版块")
         assertText("全站搜索")
         automation.performGlobalAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_BACK)
         assertText("按兴趣找到想看的讨论")
@@ -46,6 +116,62 @@ class RootReadOnlySmokeTest {
         clickBottomTab("发现")
         assertText("继续阅读")
     }
+
+    @Test
+    fun globalTopicSearchOnExistingSession() {
+        submitGlobalTopicSearch("魔兽世界")
+        val received = await(20_000) {
+            hasExactText("搜索失败") || hasExactText("没有找到相关主题") || hasTopicSearchResults()
+        }
+        assertTrue("The real global search did not return topics",
+            received && hasTopicSearchResults())
+    }
+
+    @Test
+    fun globalTopicSearch410CanContinueWithinMatchedBoard() {
+        val query = "魔兽世界"
+        submitGlobalTopicSearch(query)
+        assertTrue("Server did not enter the expected global-search unavailable state",
+            await(20_000) { hasExactText("NGA 的全站主题搜索当前不可用，可在匹配版块中搜索。") })
+        assertText("在匹配版块中搜索")
+        assertTrue("No matching board offered scoped search", await {
+            val chip = descendants(root()).firstOrNull { node ->
+                val description = node.contentDescription?.toString().orEmpty()
+                node.isVisibleToUser && description.startsWith("在") &&
+                    description.contains(query) && description.endsWith("搜索")
+            } ?: return@await false
+            clickableAncestor(chip)?.performAction(AccessibilityNodeInfo.ACTION_CLICK) == true
+        })
+        assertText("版内搜索")
+        assertTrue("The scoped search did not retain the keyword", await {
+            descendants(root()).any { node ->
+                node.className?.toString()?.contains("EditText") == true &&
+                    node.text?.toString() == query
+            }
+        })
+        assertTrue("Automatically submitted scoped search did not return topics", await(20_000) {
+            hasTopicSearchResults()
+        })
+    }
+
+    private fun submitGlobalTopicSearch(query: String) {
+        launchTarget()
+        clickBottomTab("版块")
+        clickExact("搜索主题与版块")
+        assertText("全站搜索")
+        val field = descendants(root()).first { node ->
+            node.isVisibleToUser && node.className?.toString()?.contains("EditText") == true
+        }
+        val input = Bundle().apply {
+            putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, query)
+        }
+        assertTrue("Could not set the search query",
+            field.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, input))
+        clickExact("搜索", contentDescription = true)
+    }
+
+    private fun hasTopicSearchResults(): Boolean =
+        descendants(root()).any { it.text?.toString()?.matches(Regex("已显示 [1-9][0-9]* 篇讨论")) == true }
 
     @Test
     fun replyEditorAndImeOpenWithoutSending() {

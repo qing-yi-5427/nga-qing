@@ -1,5 +1,7 @@
 package com.qingyi5427.ngaqing.data.remote
 
+import okhttp3.HttpUrl
+
 /**
  * Canonical NGA-hosted resource URLs used by nga-qing.
  *
@@ -11,6 +13,12 @@ internal object NgaResourceUrls {
     private const val BOARD_ICON_BASE = "https://img4.nga.cn/ngabbs/nga_classic/f/app"
     private const val COLLECTION_ICON_BASE = "https://img4.nga.cn/proxy/cache_attach/ficon"
     private const val ATTACHMENT_BASE = "https://img.nga.cn/attachments"
+    private val publicIconPath = Regex(
+        """/(?:ngabbs/nga_classic/f/app/-?\d+\.png|proxy/cache_attach/ficon/\d+v\.png|ngabbs/post/smile/[A-Za-z0-9_./-]+\.(?:gif|png|webp|jpg))"""
+    )
+
+    fun isPublicIcon(url: HttpUrl): Boolean =
+        url.host == "img4.nga.cn" && url.query == null && publicIconPath.matches(url.encodedPath)
 
     private val legacyAttachmentHost = Regex(
         """https?://img\d*\.(?:nga\.178\.com|ngacn\.cc)/attachments(?=/|[?#]|$)""",

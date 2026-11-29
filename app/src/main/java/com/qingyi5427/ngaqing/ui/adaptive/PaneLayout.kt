@@ -19,9 +19,11 @@ data class PaneLayout(
     val gutterWidth: Float,
     val detailWidth: Float,
     val singlePaneLeft: Float,
-    val singlePaneWidth: Float
+    val singlePaneWidth: Float,
+    val maxListWidth: Float = listWidth
 ) {
     val isTwoPane: Boolean get() = listWidth > 0f
+    val hasResizableDivider: Boolean get() = isTwoPane && gutterWidth <= 1f
 }
 
 /** Keep one continuous navigation stack while changing only the space allocated to its content. */
@@ -37,7 +39,7 @@ fun calculatePaneLayout(
     val safeWidth = width.coerceAtLeast(0f)
     val safeHeight = height.coerceAtLeast(0f)
     val horizontalInset = (safeWidth - contentWidth).coerceAtLeast(0f)
-    val canSplit = contentWidth >= 840f && contentHeight >= 480f &&
+    val canSplit = contentWidth >= 760f && contentHeight >= 480f &&
         (fontScale < 1.3f || contentWidth >= 1000f)
     val horizontalFold = fold?.takeIf {
         it.separating && !it.vertical &&
@@ -70,8 +72,10 @@ fun calculatePaneLayout(
         val useLeft = left >= safeWidth - right
         val singleLeft = if (useLeft) 0f else right + 8f
         val singleWidth = if (useLeft) leftWidth.coerceAtLeast(0f) else rightWidth.coerceAtLeast(0f)
+        // A fixed hinge cannot trade width between sides. A phone-width article remains usable.
+        val minimumDetailWidth = if (fontScale >= 1.3f) 440f else 360f
         if (canSplit && leftWidth >= 250f + horizontalInset / 2f &&
-            rightWidth >= 460f + horizontalInset / 2f) {
+            rightWidth >= minimumDetailWidth + horizontalInset / 2f) {
             return PaneLayout(
                 0f, 0f, safeWidth, safeHeight,
                 leftWidth, safeWidth - leftWidth - rightWidth, rightWidth,
@@ -86,7 +90,8 @@ fun calculatePaneLayout(
         return PaneLayout(0f, 0f, safeWidth, safeHeight, 0f, 0f, safeWidth, 0f, safeWidth)
     }
 
-    val listWidth = preferredListWidth.coerceIn(250f, 370f)
-        .coerceAtMost(contentWidth - 461f)
-    return PaneLayout(0f, 0f, safeWidth, safeHeight, listWidth, 1f, safeWidth - listWidth - 1f, 0f, safeWidth)
+    val maxListWidth = minOf(370f, contentWidth - 461f)
+    val listWidth = preferredListWidth.coerceIn(250f, maxListWidth)
+    return PaneLayout(0f, 0f, safeWidth, safeHeight, listWidth, 1f,
+        safeWidth - listWidth - 1f, 0f, safeWidth, maxListWidth)
 }

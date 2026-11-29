@@ -22,6 +22,10 @@ class NgaInterceptor @Inject constructor(
         // 都 runBlocking 读取 DataStore；仅应用刚启动、首个快照尚未到达时同步加载一次。
         val currentPreferences = prefs.requestPreferencesOrNull()
             ?: runBlocking { prefs.requestPreferences() }
+        val imageAccess = request.tag(NgaImageAccess::class.java)
+        if (imageAccess is NgaImageAccess.Account && !imageAccess.matches(currentPreferences)) {
+            throw IOException("NGA image account changed before request was sent")
+        }
         val preferences = request.tag(RequestPreferences::class.java) ?: currentPreferences
         if (preferences.revision != currentPreferences.revision ||
             preferences.uid != currentPreferences.uid ||
@@ -33,7 +37,7 @@ class NgaInterceptor @Inject constructor(
         val isSafeRead = request.method == "GET" || request.method == "HEAD"
         val session = NgaRequestSession(
             preferences.uid, preferences.cid, preferences.revision,
-            !isSafeRead, NgaAuthPolicy.isTrusted(request.url)
+            !isSafeRead, NgaAuthPolicy.isTrusted(request.url) && imageAccess != NgaImageAccess.Public
         )
         if (!NgaAuthPolicy.isLoginUrl(request.url)) {
             return chain.proceed(authenticatedRequest(request, request.url.host, session))

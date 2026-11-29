@@ -25,6 +25,8 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -56,6 +58,8 @@ fun CommunityScreen(nav: NavHostController, viewModel: CommunityViewModel = hilt
     val tab by viewModel.tab.collectAsStateWithLifecycle()
     val state by viewModel.state.collectAsStateWithLifecycle()
     val watched by viewModel.watched.collectAsStateWithLifecycle()
+    val detail by viewModel.detail.collectAsStateWithLifecycle()
+    detail?.let { MessageDetailDialog(it, viewModel::closeMessage, viewModel::loadMessagePage) }
     SwipeBackContainer(onBack = { nav.popBackStack() }) {
         Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)
             .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
@@ -151,8 +155,17 @@ fun CommunityScreen(nav: NavHostController, viewModel: CommunityViewModel = hilt
                             start = 24.dp, end = 24.dp, top = 8.dp, bottom = 24.dp)
                     ) {
                         items(current.items, key = { it.id }) { item ->
-                            CommunityRow(item) {
-                                if (item.tid.isNotBlank()) nav.navigate(Routes.postRoute(item.tid))
+                            CommunityRow(item, tab == CommunityTab.NOTIFICATIONS) {
+                                val notification = tab == CommunityTab.NOTIFICATIONS
+                                if (item.isPrivateMessage) {
+                                    viewModel.openMessage(item, notification)
+                                } else {
+                                    viewModel.markRead(item)
+                                    if (notification && item.tid.isNotBlank()) {
+                                        nav.navigate(Routes.postRoute(item.tid, item.pid.takeIf(String::isNotBlank),
+                                            item.page ?: 1))
+                                    }
+                                }
                             }
                             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                         }
@@ -164,20 +177,55 @@ fun CommunityScreen(nav: NavHostController, viewModel: CommunityViewModel = hilt
 }
 
 @Composable
-private fun CommunityRow(item: CommunityItem, onClick: () -> Unit) {
+private fun CommunityRow(item: CommunityItem, notification: Boolean, onClick: () -> Unit) {
     Column(
         Modifier.fillMaxWidth().heightIn(min = 88.dp)
-            .clickable(enabled = item.tid.isNotBlank(), onClick = onClick)
+            .clickable(enabled = notification || item.isPrivateMessage, onClick = onClick)
             .padding(vertical = 16.dp),
         verticalArrangement = Arrangement.spacedBy(4.dp)
     ) {
-        Text(item.title, style = MaterialTheme.typography.titleMedium,
+        Text(if (notification && item.unread) "未读 · " + item.title else item.title, style = MaterialTheme.typography.titleMedium,
             fontWeight = FontWeight.Medium, maxLines = 2, overflow = TextOverflow.Ellipsis)
         if (item.summary.isNotBlank()) Text(item.summary, style = MaterialTheme.typography.bodyMedium,
             maxLines = 2, overflow = TextOverflow.Ellipsis)
         val meta = listOfNotNull(item.actor.takeIf { it.isNotBlank() }, item.createdAt.takeIf { it > 0 }?.let(::formatRelative))
         if (meta.isNotEmpty()) Text(meta.joinToString(" · "), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
+}
+
+@Composable
+private fun MessageDetailDialog(detail: MessageDetail, onClose: () -> Unit, onLoadMore: () -> Unit) {
+    AlertDialog(
+        onDismissRequest = onClose,
+        title = { Text(detail.title, maxLines = 2, overflow = TextOverflow.Ellipsis) },
+        text = {
+            LazyColumn(Modifier.fillMaxWidth().heightIn(max = 420.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                items(detail.items, key = { it.id }) { message ->
+                    Column {
+                        val metadata = listOfNotNull(message.actor.takeIf { it.isNotBlank() },
+                            message.createdAt.takeIf { it > 0 }?.let(::formatRelative))
+                        if (metadata.isNotEmpty()) {
+                            Text(metadata.joinToString(" · "), style = MaterialTheme.typography.labelMedium)
+                        }
+                        Text(message.summary, style = MaterialTheme.typography.bodyMedium)
+                    }
+                }
+                item(key = "status") {
+                    when {
+                        detail.loading -> CircularProgressIndicator()
+                        detail.error != null -> {
+                            Text(detail.error, color = MaterialTheme.colorScheme.error)
+                            TextButton(onClick = onLoadMore) { Text("重试") }
+                        }
+                        detail.hasMore -> TextButton(onClick = onLoadMore) { Text("加载更多") }
+                        detail.items.isEmpty() -> Text("暂无私信内容")
+                    }
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = onClose) { Text("关闭") } }
+    )
 }
 
 @Composable

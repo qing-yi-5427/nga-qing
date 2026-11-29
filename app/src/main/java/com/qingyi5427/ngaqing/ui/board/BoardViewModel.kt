@@ -53,12 +53,19 @@ class BoardViewModel @Inject constructor(
         _isRefreshing.value = !showLoading
         if (showLoading) _uiState.value = BoardUiState.Loading
         loadJob = viewModelScope.launch {
+            if (showLoading) {
+                val saved = repo.cachedCategory()
+                if (saved.isNotEmpty() && request == generation) {
+                    _uiState.value = BoardUiState.Success(saved)
+                    _isRefreshing.value = true
+                }
+            }
             repo.getCategory()
                 .onSuccess { groups ->
                     if (request != generation) return@onSuccess
                     if (groups.isEmpty()) {
-                        if (showLoading || _uiState.value !is BoardUiState.Success) {
-                            _uiState.value = BoardUiState.Error(null, "未解析到版块，请查看原始数据")
+                        if (_uiState.value !is BoardUiState.Success) {
+                            _uiState.value = BoardUiState.Error(null, "暂无可显示的版块")
                         }
                     } else {
                         _uiState.value = BoardUiState.Success(groups)
@@ -67,7 +74,7 @@ class BoardViewModel @Inject constructor(
                 }
                 .onFailure { e ->
                     if (request != generation) return@onFailure
-                    if (showLoading || _uiState.value !is BoardUiState.Success) {
+                    if (_uiState.value !is BoardUiState.Success) {
                         _uiState.value = BoardUiState.Error(null, e.message ?: "加载失败")
                     }
                     _isRefreshing.value = false

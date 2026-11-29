@@ -1,5 +1,6 @@
 package com.qingyi5427.ngaqing.data.repository
 
+import com.qingyi5427.ngaqing.data.local.testUserPreferences
 import android.content.Context
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
@@ -28,14 +29,32 @@ import org.robolectric.annotation.Config
 import retrofit2.Response
 
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [28])
+@Config(sdk = [28], application = android.app.Application::class)
 class AccountRepositoryTest {
     private val context = ApplicationProvider.getApplicationContext<Context>()
     private val db = Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java)
         .allowMainThreadQueries().build()
-    private val prefs = UserPreferences(context)
+    private val prefs = testUserPreferences(context)
     private val api = mockk<NgaApi>()
     private val repo = NgaRepository(api, prefs, db, context)
+
+    @Test fun notificationsMergeAcrossRefreshAndClearOnlySelectedOwner() = runBlocking {
+        prefs.saveAuth("A", "token", "A")
+        val raw = """{"data":{"0":{"0":[{"2":"user","5":"topic","6":"10","7":"12","8":"13","9":123}]}}}"""
+        coEvery { api.notifications(session = any()) } returns raw
+        val item = repo.notifications().getOrThrow().single()
+        assertEquals("topic", item.title)
+        repo.markNotificationRead(item.id, repo.captureSession())
+        assertFalse(repo.notifications().getOrThrow().single().unread)
+        prefs.saveAuth("B", "token", "B")
+        repo.notifications().getOrThrow()
+        repo.clearGroup("B", "消息提醒")
+        assertEquals(0L, repo.cacheUsage("B")["消息提醒"])
+        assertEquals(1L, repo.cacheUsage("A")["消息提醒"])
+        assertTrue(repo.getCachedPosts("uncached", 2, null).error!!.contains("2"))
+        io.mockk.coVerify(exactly = 0) { api.read(any(), any(), authorId = any(), session = any()) }
+        db.close()
+    }
 
     @Test fun sameLocalKeysRemainIndependentAcrossAccounts() = runBlocking {
         prefs.saveAuth("account-a", "cid-a", "A")

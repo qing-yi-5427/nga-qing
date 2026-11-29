@@ -1,17 +1,23 @@
 package com.qingyi5427.ngaqing.ui.post
 
+import android.os.Bundle
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.compose.runtime.Immutable
 import androidx.lifecycle.viewModelScope
 import com.qingyi5427.ngaqing.data.model.Post
+import com.qingyi5427.ngaqing.data.model.LEGACY_POST_PAGE_SIZE
 import com.qingyi5427.ngaqing.data.local.NgaDomains
 import com.qingyi5427.ngaqing.data.local.UserPreferences
 import com.qingyi5427.ngaqing.data.local.DraftEntity
 import com.qingyi5427.ngaqing.data.local.RequestPreferences
+import com.qingyi5427.ngaqing.data.local.replyDraftKey
 import com.qingyi5427.ngaqing.data.remote.LoginHelper
 import com.qingyi5427.ngaqing.data.repository.NgaRepository
 import com.qingyi5427.ngaqing.data.repository.ServerFavoriteSelection
+import com.qingyi5427.ngaqing.ui.compose.DraftFeedback
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -26,8 +32,6 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
 import android.util.Log
 import kotlinx.coroutines.withContext
 import javax.inject.Inject
@@ -41,7 +45,9 @@ sealed interface PostUiState {
         val totalPages: Int,
         val fromCache: Boolean = false,
         val users: Map<String, String> = emptyMap(),
-        val renderData: Map<String, PostRenderData> = emptyMap()
+        val renderData: Map<String, PostRenderData> = emptyMap(),
+        val cacheReason: String? = null,
+        val pageSize: Int = LEGACY_POST_PAGE_SIZE
     ) : PostUiState
     data class Error(val raw: String, val msg: String) : PostUiState
 }
@@ -58,12 +64,19 @@ internal data class ReadingPosition(val page: Int, val floor: Int)
 internal fun restoreReadingPosition(
     savedFloor: Int?,
     savedPage: Int?,
-    historyFloor: Int?
+    historyFloor: Int?,
+    pageSize: Int = LEGACY_POST_PAGE_SIZE
 ): ReadingPosition {
     val floor = savedFloor?.coerceAtLeast(0) ?: historyFloor?.coerceAtLeast(0)
-    val page = floor?.let { it / 30 + 1 } ?: savedPage?.coerceAtLeast(1) ?: 1
-    return ReadingPosition(page, floor ?: (page - 1) * 30)
+    val page = floor?.let { pageForFloor(it, pageSize) } ?: savedPage?.coerceAtLeast(1) ?: 1
+    return ReadingPosition(page, floor ?: firstFloorOfPage(page, pageSize))
 }
+
+internal fun pageForFloor(floor: Int, pageSize: Int): Int =
+    floor.coerceAtLeast(0) / pageSize.coerceAtLeast(1) + 1
+
+private fun firstFloorOfPage(page: Int, pageSize: Int): Int = (page - 1) * pageSize
+private fun readerPageCount(rows: Int, pageSize: Int): Int = pageForFloor(rows - 1, pageSize)
 
 @Immutable
 data class ReplyTarget(
@@ -82,6 +95,14 @@ class PostViewModel @Inject constructor(
 ) : ViewModel() {
 
     val tid: String = savedStateHandle.get<String>("tid") ?: ""
+    private val entryDraftKind = savedStateHandle.get<String>("draftKind")
+    val openDraftOnEntry = entryDraftKind in setOf("topic", "reply", "quote")
+    private val notificationPage = savedStateHandle.get<Int>("notificationPage")?.takeIf { it > 0 }
+    private val notificationPid = savedStateHandle.get<String>("pid")?.takeIf { it.isNotBlank() }
+    private var pendingNotification =
+        notificationPid != null && savedStateHandle.get<Int>("readingFloor") == null
+    private val _notificationTargetMissing = MutableStateFlow(false)
+    val notificationTargetMissing: StateFlow<Boolean> = _notificationTargetMissing.asStateFlow()
 
     private val _subject = MutableStateFlow("")
     val subject: StateFlow<String> = _subject.asStateFlow()
@@ -111,6 +132,8 @@ class PostViewModel @Inject constructor(
 
     private val _loadError = MutableStateFlow<String?>(null)
     val loadError: StateFlow<String?> = _loadError.asStateFlow()
+    private val _refreshError = MutableStateFlow<String?>(null)
+    val refreshError: StateFlow<String?> = _refreshError.asStateFlow()
 
     private val _replying = MutableStateFlow(false)
     val replying: StateFlow<Boolean> = _replying.asStateFlow()
@@ -121,6 +144,8 @@ class PostViewModel @Inject constructor(
     val replyTarget: StateFlow<ReplyTarget?> = _replyTarget.asStateFlow()
     private val _draftContent = MutableStateFlow("")
     val draftContent: StateFlow<String> = _draftContent.asStateFlow()
+    private val _draftFeedback = MutableStateFlow(if (openDraftOnEntry) DraftFeedback.Loading else DraftFeedback.Idle)
+    internal val draftFeedback = _draftFeedback.asStateFlow()
     private val _watching = MutableStateFlow(false)
     val watching: StateFlow<Boolean> = _watching.asStateFlow()
     private val _isRefreshing = MutableStateFlow(false)
@@ -140,66 +165,114 @@ class PostViewModel @Inject constructor(
     private var threadFid: String = ""
     private var pageJob: Job? = null
     private var pageGeneration = 0L
-    private var draftJob: Job? = null
-    @Volatile private var draftVersion = 0L
-    private val draftMutex = Mutex()
+    private var readerPageSize = savedStateHandle.get<Int>("readingPageSize")
+        ?.takeIf { it > 0 } ?: LEGACY_POST_PAGE_SIZE
+    private var exactFloorTarget: Int? = null
+    private var startAtFirstFloor = false
+    private var draftLoadJob: Job? = null
+    private var draftVersion = 0L
+    private val unsavedDrafts = mutableMapOf<String, String>()
     @Volatile private var session: RequestPreferences? = null
-    private var suppressDraftWrites = false
     private val _replySucceeded = MutableStateFlow(false)
     val replySucceeded: StateFlow<Boolean> = _replySucceeded.asStateFlow()
 
     init {
+        val savedReply = savedStateHandle.get<Bundle>("replyDraftTarget")
+        val interruptedReply = savedStateHandle.get<String>("replyDraftPending")
         viewModelScope.launch {
             val owner = repo.captureSession()
             session = owner
             _favorite.value = repo.isFavorite(tid, owner)
             _watching.value = repo.isWatching(tid, owner)
-            repo.draft(draftKey, owner)?.let { draft ->
-                _draftContent.value = draft.content
-                if (draft.targetPid.isNotBlank()) {
-                    _replyTarget.value = ReplyTarget(
-                        draft.targetPid,
-                        draft.targetAuthor,
-                        floor = draft.targetFloor,
-                        quote = draft.kind == "quote"
-                    )
+            if (draftLoadJob == null && (savedReply != null || openDraftOnEntry)) {
+                val target = if (savedReply != null) {
+                    savedReply.getString("pid")?.let { pid ->
+                        ReplyTarget(pid, savedReply.getString("author").orEmpty(), savedReply.getInt("floor"),
+                            savedReply.getBoolean("quote"))
+                    }
+                } else {
+                    savedStateHandle.get<String>("draftPid")?.takeIf(String::isNotBlank)?.let { pid ->
+                        ReplyTarget(pid, "", 0, quote = entryDraftKind == "quote")
+                    }
                 }
+                loadReplyDraft(target, interruptedReply)
             }
             // A just-popped reader may still be finishing its confirmed floor
             // write. Do not restore an older DB floor while that write is pending.
-            awaitPendingHistoryFloor(owner.uid, tid)
+            if (!fromNotification) awaitPendingHistoryFloor(owner.uid, tid)
             val history = repo.history(tid, owner)
             _subject.value = history?.title.orEmpty()
+            val anchor = savedStateHandle.get<Int>("readingFloor")
+                ?: history?.lastFloor?.takeIf { it > 0 && !fromNotification }
             val restored = restoreReadingPosition(
-                savedStateHandle["readingFloor"],
-                savedStateHandle["readingPage"],
-                history?.lastFloor?.takeIf { it > 0 }
+                anchor,
+                savedStateHandle.get<Int>("readingPage") ?: notificationPage,
+                null,
+                readerPageSize
             )
-            _targetFloor.value = restored.floor
+            exactFloorTarget = anchor.takeUnless { pendingNotification }
+            startAtFirstFloor = exactFloorTarget == null && !pendingNotification
+            _targetFloor.value = restored.floor.takeUnless { pendingNotification }
             load(restored.page)
         }
     }
 
+    var cacheOnly by androidx.compose.runtime.mutableStateOf(false)
+        private set
+
+    private var requestedPage = 1
+    private val fromNotification get() = notificationPage != null || notificationPid != null
+
+    fun toggleCache(page: Int) {
+        cacheOnly = !cacheOnly
+        exactFloorTarget = savedStateHandle["readingFloor"]
+        load(if (_uiState.value is PostUiState.Error) requestedPage else page)
+    }
+
+    private suspend fun readPage(page: Int, authorId: String?) =
+        if (cacheOnly) repo.getCachedPosts(tid, page, authorId) else repo.getPosts(tid, page, authorId)
+
     fun load(page: Int = _page.value, showLoading: Boolean = true) {
         val p = page.coerceAtLeast(1)
+        requestedPage = p
         pageJob?.cancel()
         val request = ++pageGeneration
         _isLoadingMore.value = false
         _loadError.value = null
+        _refreshError.value = null
         _isRefreshing.value = !showLoading
         if (showLoading) _uiState.value = PostUiState.Loading
         val authorId = _opAuthorId.value.takeIf { _onlyAuthor.value && it.isNotBlank() }
+        val anchor = if (showLoading) exactFloorTarget else savedStateHandle.get<Int>("readingFloor")
         pageJob = viewModelScope.launch {
-            val result = repo.getPosts(
-                tid,
-                p,
-                authorId = authorId
-            )
-            if (request != pageGeneration) return@launch
-            if (result.error != null) {
-                if (showLoading || _uiState.value !is PostUiState.Success) {
-                    _uiState.value = PostUiState.Error(result.raw, result.error)
+            var loadedPage = p
+            var result = readPage(p, authorId)
+            val targetPid = notificationPid.takeIf { pendingNotification }
+            if (targetPid != null && !cacheOnly && result.posts.none { it.pid == targetPid }) {
+                val resolved = session?.let { repo.locatePostPage(tid, targetPid, it) }
+                if (resolved != null && resolved != p) {
+                    val targetPage = readPage(resolved, authorId)
+                    if (targetPage.error == null || result.error != null) {
+                        result = targetPage
+                        loadedPage = resolved
+                    }
                 }
+            } else if (targetPid == null && anchor != null && authorId == null && result.error == null) {
+                val actualSize = result.pageSize.takeIf { it > 0 } ?: readerPageSize
+                val actualPage = pageForFloor(anchor, actualSize)
+                    .coerceAtMost(readerPageCount(result.totalRows, actualSize))
+                if (actualPage != p && result.posts.none { it.lou == anchor }) {
+                    result = readPage(actualPage, authorId)
+                    loadedPage = actualPage
+                }
+            }
+            if (request != pageGeneration) return@launch
+            requestedPage = loadedPage
+            val error = result.error
+            if (error != null) {
+                if (showLoading || _uiState.value !is PostUiState.Success) {
+                    _uiState.value = PostUiState.Error(result.raw, error)
+                } else _refreshError.value = error
                 _isRefreshing.value = false
                 return@launch
             }
@@ -210,36 +283,64 @@ class PostViewModel @Inject constructor(
             if (result.author.isNotBlank()) threadAuthor = result.author
             if (result.fid.isNotBlank()) threadFid = result.fid
             _totalRows.value = result.totalRows
-            // NGA default 30 posts per page; total pages from __ROWS
-            val tp = ((result.totalRows) + 29) / 30
-            _totalPages.value = tp.coerceAtLeast(1)
+            applyPageSize(result.pageSize)
+            _totalPages.value = readerPageCount(result.totalRows, readerPageSize)
             val renderData = prepareRenderData(result.posts, result.users)
             if (request != pageGeneration) return@launch
             // The reader may confirm a floor as soon as Success becomes visible.
             // Ensure its account-scoped history row exists before that can happen.
             try {
-                session?.let { repo.recordHistory(tid, _subject.value, result.author, result.fid, it) }
+                if (!cacheOnly && !fromNotification) {
+                    session?.let { repo.recordHistory(tid, _subject.value, result.author, result.fid, it) }
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 Log.w("NgaHistory", "阅读记录更新失败", e)
             }
             if (request != pageGeneration) return@launch
-            _page.value = p
-            savedStateHandle["readingPage"] = p
+            if (targetPid != null) {
+                val floor = result.posts.firstOrNull { it.pid == targetPid }?.lou
+                _targetFloor.value = floor
+                _notificationTargetMissing.value = floor == null
+            } else if (startAtFirstFloor) {
+                _targetFloor.value = result.posts.firstOrNull()?.lou
+            } else if (anchor != null) {
+                _targetFloor.value = anchor
+            }
+            _page.value = loadedPage
+            savedStateHandle["readingPage"] = loadedPage
             _uiState.value = PostUiState.Success(
                 result.posts,
-                p,
+                loadedPage,
                 _totalPages.value,
                 result.fromCache,
                 result.users,
-                renderData
+                renderData,
+                result.cacheReason,
+                readerPageSize
             )
             _isRefreshing.value = false
         }
     }
 
-    fun refresh() = load(_page.value, showLoading = false)
+    fun retryPage() = load(requestedPage)
+
+    fun refresh() {
+        when (_uiState.value) {
+            PostUiState.Loading -> return
+            is PostUiState.Error -> retryPage()
+            is PostUiState.Success -> {
+                val floor = savedStateHandle.get<Int>("readingFloor")
+                val visiblePage = if (_onlyAuthor.value) _page.value
+                    else floor?.let { pageForFloor(it, readerPageSize) } ?: _page.value
+                load(visiblePage, showLoading = false)
+            }
+        }
+    }
+
+    fun webReadPath(): String = notificationPid?.let { "read.php?pid=${android.net.Uri.encode(it)}&to=1" }
+        ?: "read.php?tid=${android.net.Uri.encode(tid)}&page=$requestedPage"
 
     fun prepareWebCookies() {
         _webCookiesReady.value = false
@@ -252,7 +353,7 @@ class PostViewModel @Inject constructor(
     /** 追加式加载下一页（无限滚动 / 手动翻下一页都走这里）。 */
     fun loadMore() {
         val cur = _uiState.value as? PostUiState.Success ?: return
-        if (_isLoadingMore.value || _isRefreshing.value) return
+        if (_isLoadingMore.value || _isRefreshing.value || _targetFloor.value != null) return
         val next = cur.page + 1
         if (next > cur.totalPages) return
         _isLoadingMore.value = true
@@ -261,19 +362,15 @@ class PostViewModel @Inject constructor(
         val request = ++pageGeneration
         val authorId = _opAuthorId.value.takeIf { _onlyAuthor.value && it.isNotBlank() }
         pageJob = viewModelScope.launch {
-            val result = repo.getPosts(
-                tid,
-                next,
-                authorId = authorId
-            )
+            val result = readPage(next, authorId)
             if (request != pageGeneration) return@launch
             if (result.error != null) {
                 _loadError.value = result.error
                 _isLoadingMore.value = false
                 return@launch
             }
-            val tp = ((result.totalRows) + 29) / 30
-            _totalPages.value = tp.coerceAtLeast(1)
+            applyPageSize(result.pageSize)
+            _totalPages.value = readerPageCount(result.totalRows, readerPageSize)
             _totalRows.value = result.totalRows
             _page.value = next
             val merged = (cur.posts + result.posts).distinctBy { it.pid.ifBlank { "floor-${it.lou}" } }
@@ -286,7 +383,9 @@ class PostViewModel @Inject constructor(
                 _totalPages.value,
                 cur.fromCache || result.fromCache,
                 users,
-                cur.renderData + newRenderData
+                cur.renderData + newRenderData,
+                result.cacheReason ?: cur.cacheReason,
+                readerPageSize
             )
             _isLoadingMore.value = false
         }
@@ -296,7 +395,8 @@ class PostViewModel @Inject constructor(
 
     /** 发表回复；有目标楼层时使用 NGA 标准 reply/quote 参数。 */
     fun reply(content: String) {
-        if (_replying.value) return
+        if (_replying.value || cacheOnly || _draftFeedback.value == DraftFeedback.Loading ||
+            _draftFeedback.value == DraftFeedback.RestoreFailed) return
         val cur = _uiState.value as? PostUiState.Success ?: return
         val fid = cur.posts.firstOrNull()?.fid ?: run {
             _replyResult.value = "无法获取版块 ID，暂时不能回复"
@@ -311,6 +411,7 @@ class PostViewModel @Inject constructor(
         _replyResult.value = null
         _replySucceeded.value = false
         val target = _replyTarget.value
+        val key = keyForReply(target)
         val owner = session
         viewModelScope.launch {
             if (owner == null || !repo.isSessionCurrent(owner)) {
@@ -328,20 +429,22 @@ class PostViewModel @Inject constructor(
             )
             val success = r.getOrNull()
             if (success != null) {
-                draftJob?.cancel()
                 draftVersion++
-                draftJob = draftScope.launch {
+                ReplyDraftWrites.enqueue(ReplyDraftWrites.Destination(repo, owner.uid, key), immediate = true) {
                     try {
-                        draftMutex.withLock { repo.deleteDraft(draftKey, owner) }
+                        repo.deleteDraft(key, owner)
                     } catch (e: CancellationException) {
                         throw e
                     } catch (e: Exception) {
                         Log.w("NgaDraft", "回复成功后清理草稿失败", e)
                     }
                 }
+                unsavedDrafts.remove(key)
+                savedStateHandle.remove<String>("replyDraftPending")
+                savedStateHandle.remove<Bundle>("replyDraftTarget")
                 _draftContent.value = ""
+                _draftFeedback.value = DraftFeedback.Idle
                 _replyTarget.value = null
-                suppressDraftWrites = true
                 _replySucceeded.value = true
                 _replyResult.value = success
                 _replying.value = false
@@ -372,12 +475,14 @@ class PostViewModel @Inject constructor(
         var result = repo.getPosts(tid, target)
         if (request != pageGeneration) return
         if (result.error != null) return
-        val newestTotal = ((result.totalRows + 29) / 30).coerceAtLeast(1)
+        applyPageSize(result.pageSize)
+        val newestTotal = readerPageCount(result.totalRows, readerPageSize)
         if (newestTotal > target) {
             target = newestTotal
             result = repo.getPosts(tid, target)
             if (request != pageGeneration) return
             if (result.error != null) return
+            applyPageSize(result.pageSize)
         }
         val renderData = prepareRenderData(result.posts, result.users)
         if (request != pageGeneration) return
@@ -390,7 +495,8 @@ class PostViewModel @Inject constructor(
             newestTotal,
             result.fromCache,
             result.users,
-            renderData
+            renderData,
+            pageSize = readerPageSize
         )
     }
 
@@ -400,51 +506,108 @@ class PostViewModel @Inject constructor(
     }
 
     fun setReplyTarget(post: Post?, quote: Boolean = false) {
-        suppressDraftWrites = false
-        _replyTarget.value = post?.let { ReplyTarget(it.pid, it.author, it.lou, quote) }
+        if (_replying.value || (post != null && post.pid.isBlank())) return
+        flushReplyDraft()
+        loadReplyDraft(post?.let { ReplyTarget(it.pid, it.author, it.lou, quote) })
+    }
+
+    fun prepareReplyDraft() = setReplyTarget(null)
+
+    fun retryReplyDraft() = loadReplyDraft(_replyTarget.value)
+
+    private fun keyForReply(target: ReplyTarget?) = replyDraftKey(tid, target?.pid, target?.quote == true)
+
+    private fun loadReplyDraft(target: ReplyTarget?, interruptedEdit: String? = null) {
+        draftLoadJob?.cancel()
+        val version = ++draftVersion
+        val key = keyForReply(target)
+        if (interruptedEdit != null) unsavedDrafts[key] = interruptedEdit
+        _replyTarget.value = target
+        _draftContent.value = ""
+        _draftFeedback.value = DraftFeedback.Loading
+        savedStateHandle["replyDraftTarget"] = Bundle().apply {
+            putString("pid", target?.pid)
+            putString("author", target?.author)
+            putInt("floor", target?.floor ?: 0)
+            putBoolean("quote", target?.quote == true)
+        }
+        savedStateHandle.remove<String>("replyDraftPending")
+        unsavedDrafts[key]?.let { savedStateHandle["replyDraftPending"] = it }
+        draftLoadJob = viewModelScope.launch {
+            try {
+                val owner = session ?: repo.captureSession().also { session = it }
+                ReplyDraftWrites.await(ReplyDraftWrites.Destination(repo, owner.uid, key))
+                val saved = repo.replyDraft(tid, key, owner)
+                if (version != draftVersion) return@launch
+                if (target != null && target.author.isBlank() && saved != null) {
+                    _replyTarget.value = target.copy(author = saved.targetAuthor, floor = saved.targetFloor)
+                }
+                val pending = interruptedEdit ?: unsavedDrafts[key]
+                _draftContent.value = pending ?: saved?.content.orEmpty()
+                _draftFeedback.value = when {
+                    pending != null -> DraftFeedback.SaveFailed
+                    saved != null -> DraftFeedback.Restored
+                    else -> DraftFeedback.Idle
+                }
+                if (pending != null) {
+                    savedStateHandle["replyDraftPending"] = pending
+                    if (interruptedEdit != null) saveDraft(pending, immediate = true)
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w("NgaDraft", "回复草稿读取失败", e)
+                if (version == draftVersion) _draftFeedback.value = DraftFeedback.RestoreFailed
+            }
+        }
     }
 
     fun saveDraft(content: String, immediate: Boolean = false) {
-        if (suppressDraftWrites) return
-        _draftContent.value = content
+        val owner = session ?: return
+        if (_draftFeedback.value == DraftFeedback.Loading ||
+            _draftFeedback.value == DraftFeedback.RestoreFailed) return
+        if (content == _draftContent.value && _draftFeedback.value != DraftFeedback.SaveFailed &&
+            !(immediate && _draftFeedback.value == DraftFeedback.Saving)) return
+
         val target = _replyTarget.value
-        val fid = threadFid
-        draftJob?.cancel()
+        val key = keyForReply(target)
+        val item = DraftEntity(key = key, kind = if (target?.quote == true) "quote" else "reply",
+            tid = tid, fid = threadFid, targetPid = target?.pid.orEmpty(),
+            targetAuthor = target?.author.orEmpty(), targetFloor = target?.floor ?: 0, content = content)
         val version = ++draftVersion
-        draftJob = draftScope.launch {
-            if (!immediate) delay(300)
-            val owner = session ?: return@launch
+        _draftContent.value = content
+        _draftFeedback.value = DraftFeedback.Saving
+        savedStateHandle["replyDraftPending"] = content
+        unsavedDrafts[key] = content
+        ReplyDraftWrites.enqueue(ReplyDraftWrites.Destination(repo, owner.uid, key), immediate) {
             try {
-                draftMutex.withLock {
-                    if (version != draftVersion) return@withLock
-                    if (content.isBlank()) {
-                        repo.deleteDraft(draftKey, owner)
-                    } else {
-                        repo.saveDraft(
-                            DraftEntity(
-                                key = draftKey,
-                                kind = if (target?.quote == true) "quote" else "reply",
-                                tid = tid,
-                                fid = fid,
-                                targetPid = target?.pid.orEmpty(),
-                                targetAuthor = target?.author.orEmpty(),
-                                targetFloor = target?.floor ?: 0,
-                                content = content
-                            ), owner
-                        )
+                if (content.isBlank()) repo.deleteDraft(key, owner) else repo.saveDraft(item, owner)
+                withContext(Dispatchers.Main.immediate) {
+                    unsavedDrafts.remove(key, content)
+                    if (version == draftVersion) {
+                        savedStateHandle.remove<String>("replyDraftPending")
+                        _draftFeedback.value =
+                            if (content.isBlank()) DraftFeedback.Idle else DraftFeedback.Saved
                     }
                 }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 Log.w("NgaDraft", "回复草稿保存失败", e)
+                withContext(Dispatchers.Main.immediate) {
+                    if (version == draftVersion) _draftFeedback.value = DraftFeedback.SaveFailed
+                }
             }
         }
     }
 
+    fun flushReplyDraft() {
+        if (_draftFeedback.value == DraftFeedback.Saving || _draftFeedback.value == DraftFeedback.SaveFailed) {
+            saveDraft(_draftContent.value, immediate = true)
+        }
+    }
+
     fun discardDraft() {
-        _draftContent.value = ""
-        _replyTarget.value = null
         saveDraft("", immediate = true)
     }
 
@@ -469,34 +632,61 @@ class PostViewModel @Inject constructor(
     }
 
     fun jumpToFloor(floor: Int) {
-        val normalized = floor.coerceIn(0, _totalRows.value.coerceAtLeast(0))
+        clearNotificationTarget()
+        val normalized = floor.coerceIn(0, (_totalRows.value - 1).coerceAtLeast(0))
+        exactFloorTarget = normalized
+        startAtFirstFloor = false
         _targetFloor.value = normalized
         savedStateHandle["readingFloor"] = normalized
-        load(normalized / 30 + 1)
+        load(pageForFloor(normalized, readerPageSize))
     }
 
     fun goToPage(page: Int) {
+        clearNotificationTarget()
         val target = page.coerceIn(1, _totalPages.value.coerceAtLeast(1))
-        _targetFloor.value = (target - 1) * 30
-        savedStateHandle["readingFloor"] = (target - 1) * 30
+        exactFloorTarget = null
+        startAtFirstFloor = true
+        _targetFloor.value = firstFloorOfPage(target, readerPageSize)
+        savedStateHandle["readingFloor"] = firstFloorOfPage(target, readerPageSize)
         load(target)
     }
 
     fun consumeTargetFloor() {
+        clearNotificationTarget()
+        exactFloorTarget = null
+        startAtFirstFloor = false
         _targetFloor.value = null
     }
 
+    private fun clearNotificationTarget() {
+        pendingNotification = false
+        _notificationTargetMissing.value = false
+    }
+
     fun toggleOnlyAuthor() {
+        if (cacheOnly) return
+        clearNotificationTarget()
         _onlyAuthor.value = !_onlyAuthor.value
+        exactFloorTarget = null
+        startAtFirstFloor = true
         _targetFloor.value = 0
         load(1)
     }
 
     fun updateReadFloor(floor: Int) {
+        if (cacheOnly || pendingNotification) return
         val confirmed = floor.coerceAtLeast(0)
         savedStateHandle["readingFloor"] = confirmed
+        if (!_onlyAuthor.value) savedStateHandle["readingPage"] = pageForFloor(confirmed, readerPageSize)
+        if (fromNotification) return
         val owner = session ?: return
         enqueueHistoryFloor(repo, tid, confirmed, owner)
+    }
+
+    private fun applyPageSize(size: Int) {
+        if (size <= 0) return
+        readerPageSize = size
+        savedStateHandle["readingPageSize"] = size
     }
 
     /** Always inspect real cloud folders, including for legacy local-only bookmarks. */
@@ -666,13 +856,7 @@ class PostViewModel @Inject constructor(
         }
     }
 
-    private val draftKey: String get() = "reply:$tid"
-
     private companion object {
-        // The last edit may be queued as navigation disposes the ViewModel.
-        // Bounded draft jobs finish in this process scope; they carry a fixed account session.
-        val draftScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-
         // History writes must outlive an immediately popped reader. Each owner/thread
         // has one ordered chain, so an older floor cannot finish after a newer one.
         val historyScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)

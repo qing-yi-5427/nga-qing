@@ -26,6 +26,8 @@ internal class ReaderDockState(
 ) {
     var stage by mutableStateOf(ReaderDockStage.PEEK)
         private set
+    var lastVisibleStage by mutableStateOf(ReaderDockStage.PEEK)
+        private set
     var mode by mutableStateOf(ReadingDockMode.AUTO)
         private set
     var timerEpoch by mutableIntStateOf(0)
@@ -97,6 +99,7 @@ internal class ReaderDockState(
     }
 
     private fun transition(next: ReaderDockStage) {
+        if (next != ReaderDockStage.HIDDEN) lastVisibleStage = next
         stage = next
         timerEpoch++
         direction = 0

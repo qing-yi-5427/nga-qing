@@ -7,12 +7,14 @@ import org.junit.Test
 
 class V8LayoutPolicyTest {
     @Test fun widthThresholdAndMediumTypography() {
-        listOf(599f, 600f, 839f).forEach { width ->
+        listOf(599f, 600f, 759f).forEach { width ->
             assertFalse(decideV8LayoutPolicy(width, 700f, 1f).readerTwoPane)
         }
         assertFalse(decideV8LayoutPolicy(599f, 700f, 1f).mediumComfortTypography)
         assertTrue(decideV8LayoutPolicy(600f, 700f, 1f).mediumComfortTypography)
         assertTrue(decideV8LayoutPolicy(839f, 700f, 1f).mediumComfortTypography)
+        assertTrue(decideV8LayoutPolicy(760f, 700f, 1f).readerTwoPane)
+        assertFalse(decideV8LayoutPolicy(839f, 700f, 1f).homeTwoRegions)
         val wide = decideV8LayoutPolicy(840f, 700f, 1f)
         assertTrue(wide.readerTwoPane)
         assertTrue(wide.homeTwoRegions)
@@ -40,13 +42,13 @@ class V8LayoutPolicyTest {
 
     @Test fun safeInsetsAndSeparatingFoldAreUsedBeforePolicy() {
         assertFalse(decideV8LayoutPolicy(860f, 700f, 1f,
-            contentWidthDp = 820f).readerTwoPane)
+            contentWidthDp = 750f).readerTwoPane)
         assertFalse(decideV8LayoutPolicy(900f, 520f, 1f,
             contentHeightDp = 460f).readerTwoPane)
         val fold = FoldGeometry(FoldBounds(425f, 0f, 435f, 608f),
             vertical = true, separating = true)
         val result = decideV8LayoutPolicy(860f, 608f, 1f, fold)
-        assertFalse(result.readerTwoPane)
+        assertTrue(result.readerTwoPane)
         assertEquals(1, result.favoriteColumns)
         assertTrue(result.availableWidthDp <= 425f)
         val wideFold = FoldGeometry(FoldBounds(640f, 0f, 660f, 700f),

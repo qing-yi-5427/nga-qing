@@ -74,7 +74,8 @@ data class ThreadPage(
     val error: String? = null,
     val raw: String = "",
     val fromCache: Boolean = false,
-    val cachedAt: Long = 0L
+    val cachedAt: Long = 0L,
+    val pageSize: Int = 0
 )
 
 @Immutable
@@ -89,8 +90,13 @@ data class PostPage(
     val raw: String = "",
     val users: Map<String, String> = emptyMap(),  // uid -> username，用于引用/评论显示作者名
     val fromCache: Boolean = false,
-    val cachedAt: Long = 0L
+    val cachedAt: Long = 0L,
+    val cacheReason: String? = null,
+    val pageSize: Int = 0
 )
+
+internal const val LEGACY_POST_PAGE_SIZE = 30
+internal const val DEFAULT_POST_PAGE_SIZE = 20
 
 @Immutable
 data class CommunityItem(
@@ -101,8 +107,12 @@ data class CommunityItem(
     val tid: String = "",
     val pid: String = "",
     val createdAt: Long = 0L,
-    val unread: Boolean = false
+    val unread: Boolean = false,
+    val page: Int? = null,
+    val isPrivateMessage: Boolean = false
 )
+
+data class PrivateMessagePage(val items: List<CommunityItem>, val hasNext: Boolean)
 
 @Immutable
 data class UserProfile(

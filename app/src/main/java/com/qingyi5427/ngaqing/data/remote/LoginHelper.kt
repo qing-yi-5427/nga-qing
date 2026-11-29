@@ -3,6 +3,7 @@ package com.qingyi5427.ngaqing.data.remote
 import android.webkit.CookieManager
 import com.qingyi5427.ngaqing.data.local.NgaDomains
 import com.qingyi5427.ngaqing.data.local.UserPreferences
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.suspendCancellableCoroutine
@@ -29,7 +30,7 @@ internal fun parseNgaPassportCookies(raw: String): NgaPassportCookies {
             "ngaPassportCid" -> cids += kv[1]
         }
     }
-    val accountUids = uids.filter { it.isNotEmpty() && it.all(Char::isDigit) }.distinct()
+    val accountUids = uids.filter { it.length in 1..20 && it.all { digit -> digit in '0'..'9' } }.distinct()
     val accountCids = cids.distinct()
     return if (accountUids.size == 1 && accountCids.size == 1) {
         NgaPassportCookies(accountUids.single(), accountCids.single())
@@ -70,6 +71,34 @@ class LoginHelper @Inject constructor(
 ) {
     private val transactions = AuthTransactionRunner()
 
+    // Candidate credentials must never enter the active account interceptor or follow redirects.
+    private val verificationClient = okhttp3.OkHttpClient.Builder()
+        .followRedirects(false).callTimeout(9, java.util.concurrent.TimeUnit.SECONDS).build()
+
+    private fun verifyPassport(host: String, passport: NgaPassportCookies): String {
+        fun read(path: String, post: Boolean = false): String {
+            val request = okhttp3.Request.Builder().url(NgaDomains.url(host, path))
+                .header("User-Agent", NgaInterceptor.UA)
+                .header("Referer", NgaDomains.origin(host) + "/")
+                .header("Cookie", "ngaPassportUid=${passport.uid}; ngaPassportCid=${passport.cid}")
+            if (post) request.post(okhttp3.FormBody.Builder().build())
+            return verificationClient.newCall(request.build()).execute().use { response ->
+                check(response.isSuccessful)
+                val body = requireNotNull(response.body)
+                val charset = body.contentType()?.charset() ?: java.nio.charset.Charset.forName("GBK")
+                body.bytes().toString(charset).trim().removePrefix("window.script_muti_get_var_store=")
+                    .replace("/*\$js\$*/", "").trimEnd(';')
+            }
+        }
+        com.qingyi5427.ngaqing.data.repository.parseServerFavoriteFolderPage(
+            read("nuke.php?__lib=topic_favor_v2&__act=list_folder&page=1&__output=8", post = true))
+        val data = org.json.JSONObject(read("nuke.php?__lib=ucp&__act=get&uid=${passport.uid}&__output=8"))
+            .getJSONObject("data")
+        val user = data.optJSONObject("0") ?: data
+        check(user.getString("uid") == passport.uid)
+        return user.optString("username").ifBlank { passport.uid }
+    }
+
     /** Hosts that may hold the NGA passport cookies. */
     private val hosts = NgaDomains.options.map { NgaDomains.origin(it.host) }
 
@@ -94,15 +123,15 @@ class LoginHelper @Inject constructor(
      *   page, which may differ from the hardcoded hosts after redirects).
      * @return true if valid uid + cid cookies were found and saved.
      */
-    suspend fun captureAndSave(extraUrls: List<String> = emptyList()): Boolean {
-        val expectedRevision = prefs.requestPreferences().revision
+    suspend fun captureAndSave(extraUrls: List<String> = emptyList(), onCandidate: () -> Unit = {}): Boolean {
+        val caller = kotlinx.coroutines.currentCoroutineContext()
+        val snapshot = prefs.requestPreferencesOrNull() ?: prefs.requestPreferences()
+        val expectedRevision = snapshot.revision
         return transactions.run {
-            if (prefs.requestPreferences().revision != expectedRevision) return@run false
+            if (prefs.requestPreferencesOrNull()?.revision != expectedRevision) return@run false
             val cm = CookieManager.getInstance()
-            // Ensure the WebView's in-memory cookies are flushed/synced before reading.
-            runCatching { cm.flush() }
             var captured = NgaPassportCookies()
-            for (url in (loginCaptureUrls(extraUrls) + hosts).distinct()) {
+            for (url in (loginCaptureUrls(extraUrls) + hosts + "https://nga.cn").distinct()) {
                 val cookie = cm.getCookie(url) ?: continue
                 val parsed = parseNgaPassportCookies(cookie)
                 if (parsed.uid.isNotBlank() && parsed.cid.isNotBlank()) {
@@ -111,7 +140,11 @@ class LoginHelper @Inject constructor(
                 }
             }
             if (captured.uid.isNotBlank() && captured.cid.isNotBlank()) {
-                prefs.saveAuth(captured.uid, captured.cid, "")
+                onCandidate()
+                val name = verifyPassport(snapshot.ngaDomain, captured)
+                if (prefs.requestPreferences().revision != expectedRevision) return@run false
+                caller.ensureActive()
+                prefs.saveAuth(captured.uid, captured.cid, name)
                 replaceCookiesWithCurrentAccount(cm)
                 true
             } else {

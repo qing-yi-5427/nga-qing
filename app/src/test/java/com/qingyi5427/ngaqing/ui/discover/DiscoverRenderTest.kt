@@ -241,11 +241,11 @@ class DiscoverRenderTest {
         }
         compose.waitForIdle()
         compose.onNodeWithText("常逛版块").assertIsDisplayed()
-        val narrowSearch = compose.onNodeWithContentDescription("搜索帖子、版块与用户")
+        val narrowSearch = compose.onNodeWithContentDescription("搜索主题与版块")
             .assertIsDisplayed().getUnclippedBoundsInRoot()
         assertTrue("narrow search touch target must be 48dp", narrowSearch.right - narrowSearch.left >= 48.dp &&
             narrowSearch.bottom - narrowSearch.top >= 48.dp)
-        compose.onNodeWithContentDescription("搜索帖子、版块与用户").performClick()
+        compose.onNodeWithContentDescription("搜索主题与版块").performClick()
         compose.runOnUiThread { saveNativeScreenshot(compose.activity, "v8-resize-cover-before.png") }
 
         compose.runOnUiThread { window.value = 860 to 608 }
@@ -261,11 +261,11 @@ class DiscoverRenderTest {
         compose.onAllNodesWithText("正在讨论").assertCountEquals(1)
         compose.onAllNodesWithText("常逛版块").assertCountEquals(1)
         compose.onAllNodesWithText("继续阅读").assertCountEquals(1)
-        val wideSearch = compose.onNodeWithContentDescription("搜索帖子、版块与用户")
+        val wideSearch = compose.onNodeWithContentDescription("搜索主题与版块")
             .assertIsDisplayed().getUnclippedBoundsInRoot()
         assertTrue("wide search touch target must be 48dp", wideSearch.right - wideSearch.left >= 48.dp &&
             wideSearch.bottom - wideSearch.top >= 48.dp)
-        compose.onNodeWithContentDescription("搜索帖子、版块与用户").performClick()
+        compose.onNodeWithContentDescription("搜索主题与版块").performClick()
         verify(exactly = 2) { nav.navigate(Routes.searchRoute(null)) }
         compose.runOnUiThread { saveNativeScreenshot(compose.activity, "v8-resize-inner-wide.png") }
         var pixels: android.graphics.Bitmap? = null
@@ -280,7 +280,7 @@ class DiscoverRenderTest {
         compose.runOnUiThread { window.value = 425 to 623 }
         compose.waitForIdle()
         compose.onNodeWithText("常逛版块").assertIsDisplayed()
-        compose.onNodeWithContentDescription("搜索帖子、版块与用户").assertIsDisplayed()
+        compose.onNodeWithContentDescription("搜索主题与版块").assertIsDisplayed()
         compose.runOnUiThread { saveNativeScreenshot(compose.activity, "v8-resize-cover-after.png") }
         compose.runOnUiThread { window.value = 860 to 608 }
         compose.waitForIdle()
@@ -346,7 +346,7 @@ class DiscoverRenderTest {
             }
         }
         compose.waitForIdle()
-        val search = compose.onNodeWithContentDescription("搜索帖子、版块与用户")
+        val search = compose.onNodeWithContentDescription("搜索主题与版块")
             .assertIsDisplayed().getUnclippedBoundsInRoot()
         assertTrue(search.right - search.left >= 48.dp && search.bottom - search.top >= 48.dp)
         assertTrue("large-text search target must stay inside cover", search.left >= 0.dp &&

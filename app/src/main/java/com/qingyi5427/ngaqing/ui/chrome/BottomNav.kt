@@ -1,11 +1,6 @@
 package com.qingyi5427.ngaqing.ui.chrome
 
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.slideInVertically
-import androidx.compose.animation.slideOutVertically
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.verticalScroll
@@ -59,6 +54,7 @@ import androidx.compose.ui.unit.sp
 import androidx.navigation.NavGraph.Companion.findStartDestination
 import androidx.navigation.NavHostController
 import com.qingyi5427.ngaqing.ui.Routes
+import com.qingyi5427.ngaqing.ui.NgaMotion
 import com.qingyi5427.ngaqing.ui.design.NgaGlassSurface
 
 private data class TabDef(
@@ -159,8 +155,8 @@ fun AppBottomBar(
     ) {
         AnimatedVisibility(
             visible = visible,
-            enter = fadeIn(tween(180)) + slideInVertically(tween(180)) { it / 2 },
-            exit = fadeOut(tween(180)) + slideOutVertically(tween(180)) { it / 2 }
+            enter = NgaMotion.overlayEnter,
+            exit = NgaMotion.overlayExit
         ) {
             Surface(
                 modifier = Modifier.testTag("root-bottom-dock"),

@@ -33,6 +33,7 @@ class RootViewModel @Inject constructor(
         .stateIn(viewModelScope, SharingStarted.Eagerly, null)
     val userName = prefs.uname.stateIn(viewModelScope, SharingStarted.Eagerly, "")
     val userId = prefs.uid.stateIn(viewModelScope, SharingStarted.Eagerly, "")
+    internal fun drafts(uid: String) = repo.drafts(uid)
     val accountDisplay = prefs.accountDisplay
         .stateIn(viewModelScope, SharingStarted.Eagerly, AccountDisplay())
     private val _profileLoad = MutableStateFlow(ProfileLoadState())

@@ -1,6 +1,7 @@
 package com.qingyi5427.ngaqing.ui
 
 import android.net.Uri
+import com.qingyi5427.ngaqing.data.local.DraftEntity
 
 object Routes {
     const val LOGIN = "login"
@@ -8,12 +9,13 @@ object Routes {
     const val DISCOVER = "discover"
     const val BOARDS = "boards"
     const val THREADS = "threads/{fid}/{name}?stid={stid}"
-    const val POSTS = "posts/{tid}"
+    const val POSTS = "posts/{tid}?pid={pid}&notificationPage={notificationPage}&draftKind={draftKind}&draftPid={draftPid}"
     const val FAVORITES = "favorites"
     const val PROFILE = "profile"
+    const val DRAFTS = "drafts"
     const val SETTINGS = "settings"
     const val HISTORY = "history"
-    const val SEARCH = "search?fid={fid}&stid={stid}"
+    const val SEARCH = "search?fid={fid}&stid={stid}&name={name}&query={query}"
     const val NEW_TOPIC = "new-topic/{fid}/{name}?stid={stid}"
     const val COMMUNITY = "community"
     const val USER = "user/{uid}/{name}"
@@ -22,14 +24,29 @@ object Routes {
     fun threadRoute(fid: String, name: String, stid: String? = null): String =
         "threads/$fid/${Uri.encode(name)}" + if (stid.isNullOrBlank()) "" else "?stid=${Uri.encode(stid)}"
 
-    fun postRoute(tid: String): String =
-        "posts/$tid"
+    fun postRoute(tid: String, pid: String? = null, notificationPage: Int? = null): String = buildString {
+        append("posts/${Uri.encode(tid)}")
+        val params = buildList {
+            if (!pid.isNullOrBlank()) add("pid=${Uri.encode(pid)}")
+            if (notificationPage != null && notificationPage > 0) add("notificationPage=$notificationPage")
+        }
+        if (params.isNotEmpty()) append("?").append(params.joinToString("&"))
+    }
 
-    fun searchRoute(fid: String?, stid: String? = null): String = buildString {
+    internal fun draftRoute(draft: DraftEntity): String = if (draft.kind == "new") {
+        newTopicRoute(draft.fid, "版块 ${draft.fid}", draft.stid)
+    } else {
+        val kind = if (draft.targetPid.isBlank()) "topic" else draft.kind
+        "${postRoute(draft.tid)}?draftKind=${Uri.encode(kind)}&draftPid=${Uri.encode(draft.targetPid)}"
+    }
+
+    fun searchRoute(fid: String?, stid: String? = null, name: String? = null, query: String? = null): String = buildString {
         append("search")
         val params = buildList {
             if (!fid.isNullOrBlank()) add("fid=${Uri.encode(fid)}")
             if (!stid.isNullOrBlank()) add("stid=${Uri.encode(stid)}")
+            if (!name.isNullOrBlank()) add("name=${Uri.encode(name)}")
+            if (!query.isNullOrBlank()) add("query=${Uri.encode(query)}")
         }
         if (params.isNotEmpty()) append("?").append(params.joinToString("&"))
     }

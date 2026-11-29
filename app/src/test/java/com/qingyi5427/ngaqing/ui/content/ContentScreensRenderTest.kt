@@ -518,6 +518,7 @@ class ContentScreensRenderTest {
         ))
         val vm = mockk<SearchViewModel>(relaxed = true)
         every { vm.uiState } returns state
+        every { vm.boardDirectory } returns MutableStateFlow<com.qingyi5427.ngaqing.ui.search.BoardDirectoryState>(com.qingyi5427.ngaqing.ui.search.BoardDirectoryState.Ready(emptyList()))
         render(themeMode = "dark") { nav -> SearchScreen(nav, fid = null, stid = null, viewModel = vm) }
         compose.onNodeWithText("全站搜索").assertIsDisplayed()
         compose.onAllNodes(hasSetTextAction()).onFirst().assertIsDisplayed()
@@ -540,6 +541,7 @@ class ContentScreensRenderTest {
         val vm = mockk<NewTopicViewModel>(relaxed = true)
         every { vm.draft } returns MutableStateFlow<DraftEntity?>(DraftEntity("new:10:", "new", subject = "草稿标题"))
         every { vm.draftLoaded } returns MutableStateFlow(true)
+        every { vm.draftFeedback } returns MutableStateFlow(com.qingyi5427.ngaqing.ui.compose.DraftFeedback.Idle)
         every { vm.publishing } returns publishing
         every { vm.result } returns result
         every { vm.publishSucceeded } returns MutableStateFlow(false)
@@ -565,6 +567,7 @@ class ContentScreensRenderTest {
         val vm = mockk<NewTopicViewModel>(relaxed = true)
         every { vm.draft } returns MutableStateFlow<DraftEntity?>(null)
         every { vm.draftLoaded } returns loaded
+        every { vm.draftFeedback } returns MutableStateFlow(com.qingyi5427.ngaqing.ui.compose.DraftFeedback.Idle)
         every { vm.publishing } returns MutableStateFlow(false)
         every { vm.result } returns MutableStateFlow<String?>(null)
         every { vm.publishSucceeded } returns MutableStateFlow(false)
@@ -588,6 +591,7 @@ class ContentScreensRenderTest {
             DraftEntity("new:10:", "new", subject = "测试标题", content = "测试正文")
         )
         every { vm.draftLoaded } returns MutableStateFlow(true)
+        every { vm.draftFeedback } returns MutableStateFlow(com.qingyi5427.ngaqing.ui.compose.DraftFeedback.Idle)
         every { vm.publishing } returns MutableStateFlow(false)
         every { vm.result } returns MutableStateFlow<String?>(null)
         every { vm.publishSucceeded } returns MutableStateFlow(false)

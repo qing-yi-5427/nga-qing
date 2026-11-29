@@ -37,7 +37,7 @@ class LoginEntryTest {
     @Test fun allSelectedForumDomainsUseOnlyTheFixedOfficialLoginAction() {
         NgaDomains.options.forEach { option ->
             assertEquals(
-                "https://${option.host}/nuke.php?__lib=login&__act=login_ui",
+                "https://${option.host}/nuke.php?__lib=login&__act=account&login",
                 trustedLoginPageUrl(option.host)
             )
         }
@@ -64,23 +64,21 @@ class LoginEntryTest {
             NgaQingTheme { LoginScreen(rememberNavController(), viewModel = model) }
         }
         compose.onNodeWithText("正在准备登录环境").assertIsDisplayed()
-        compose.onNodeWithText("完成登录").assertIsNotEnabled()
-        compose.onNodeWithContentDescription("登录帮助").performClick()
-        compose.onNodeWithText("如何登录").assertIsDisplayed()
-        compose.onNodeWithText("请在 NGA 网页使用账号登录，或让另一台设备扫描本页显示的二维码，以登录本应用。扫码后若未自动完成，请点右上角刷新，再点“完成登录”检测状态。网页内容可以双指缩放。")
-            .assertIsDisplayed()
-        compose.onNodeWithText("知道了").performClick()
-
-        compose.runOnIdle {
-            webReadyState.value = true
-            loginState.value = LoginState.Error("未检测到登录凭证。请完成网页的账号或验证流程；也可让另一设备扫描本页二维码。扫码后若未生效，请刷新页面再检测。")
+        compose.runOnIdle { webReadyState.value = true }
+        compose.onNodeWithText("扫码登录").performClick()
+        compose.waitForIdle()
+        compose.runOnUiThread {
+            assertEquals("https://ngabbs.com/nuke.php?__lib=login&__act=account&qrlogin",
+                findWebView(compose.activity.window.decorView)?.url)
         }
-        compose.onNodeWithText("正在准备登录环境").assertDoesNotExist()
-        compose.onNodeWithText("未检测到登录凭证。请完成网页的账号或验证流程；也可让另一设备扫描本页二维码。扫码后若未生效，请刷新页面再检测。")
-            .assertIsDisplayed()
-        compose.onNodeWithContentDescription("刷新页面").assertIsDisplayed().performClick()
-        compose.onNodeWithText("完成登录").assertIsEnabled().performClick()
-        verify(exactly = 1) { model.tryCapture() }
+        compose.onNodeWithText("用户协议").performClick()
+        compose.waitForIdle()
+        compose.runOnUiThread {
+            assertEquals("https://ngabbs.com/misc/agreement.html", findWebView(compose.activity.window.decorView)?.url)
+        }
+        compose.onNodeWithText("登录").performClick()
+        compose.onNodeWithText("账号密码").performClick()
+        compose.waitForIdle()
         compose.runOnUiThread {
             val web = findWebView(compose.activity.window.decorView)
                 ?: error("Prepared login page has no WebView")

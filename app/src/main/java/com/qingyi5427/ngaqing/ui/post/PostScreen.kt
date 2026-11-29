@@ -11,10 +11,6 @@ import android.widget.Toast
 import android.content.Context
 import android.view.accessibility.AccessibilityManager
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.slideInVertically
-import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
@@ -50,7 +46,6 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.horizontalScroll
@@ -104,6 +99,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.structuralEqualityPolicy
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
@@ -119,6 +115,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.nestedscroll.nestedScroll
@@ -130,6 +128,8 @@ import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.AnnotatedString
@@ -150,13 +150,17 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavHostController
 import coil.compose.AsyncImage
 import com.qingyi5427.ngaqing.data.model.Post
+import com.qingyi5427.ngaqing.data.model.LEGACY_POST_PAGE_SIZE
 import com.qingyi5427.ngaqing.data.local.NgaDomains
 import com.qingyi5427.ngaqing.data.local.ReadingDockMode
 import com.qingyi5427.ngaqing.data.remote.NgaInterceptor
 import com.qingyi5427.ngaqing.ui.Routes
+import com.qingyi5427.ngaqing.ui.compose.DraftFeedback
+import com.qingyi5427.ngaqing.ui.NgaMotion
+import com.qingyi5427.ngaqing.ui.loadedSurfaceFade
+import com.qingyi5427.ngaqing.ui.rememberLoadedContentAlpha
+import com.qingyi5427.ngaqing.ui.scrollToItemWithMotion
 import com.qingyi5427.ngaqing.ui.adaptive.LocalV8LayoutPolicy
-import com.qingyi5427.ngaqing.ui.design.NgaBackdropScope
-import com.qingyi5427.ngaqing.ui.design.ngaBackdropSource
 import com.qingyi5427.ngaqing.ui.theme.LocalShowSignatures
 import com.qingyi5427.ngaqing.ui.gesture.SwipeBackContainer
 import com.qingyi5427.ngaqing.ui.root.RootViewModel
@@ -210,12 +214,15 @@ private fun PostScreenContent(
     val fav by viewModel.isFavorite.collectAsStateWithLifecycle()
     val isLoadingMore by viewModel.isLoadingMore.collectAsStateWithLifecycle()
     val loadError by viewModel.loadError.collectAsStateWithLifecycle()
+    val refreshError by viewModel.refreshError.collectAsStateWithLifecycle()
+    val notificationTargetMissing by viewModel.notificationTargetMissing.collectAsStateWithLifecycle()
     val isRefreshing by viewModel.isRefreshing.collectAsStateWithLifecycle()
     val targetFloor by viewModel.targetFloor.collectAsStateWithLifecycle()
     val totalRows by viewModel.totalRows.collectAsStateWithLifecycle()
     val onlyAuthor by viewModel.onlyAuthor.collectAsStateWithLifecycle()
     val replyTarget by viewModel.replyTarget.collectAsStateWithLifecycle()
     val savedDraft by viewModel.draftContent.collectAsStateWithLifecycle()
+    val draftFeedback by viewModel.draftFeedback.collectAsStateWithLifecycle()
     val watching by viewModel.watching.collectAsStateWithLifecycle()
     val ngaDomain by viewModel.ngaDomain.collectAsStateWithLifecycle()
     val webCookiesReady by viewModel.webCookiesReady.collectAsStateWithLifecycle()
@@ -242,8 +249,8 @@ private fun PostScreenContent(
         onDispose { accessibilityManager?.removeTouchExplorationStateChangeListener(listener) }
     }
 
-    var replyOpen by rememberSaveable { mutableStateOf(false) }
-    var replyText by rememberSaveable { mutableStateOf("") }
+    var replyOpen by rememberSaveable { mutableStateOf(viewModel.openDraftOnEntry) }
+    var confirmClearReplyDraft by remember(replyOpen, replyTarget) { mutableStateOf(false) }
     var menuOpen by remember { mutableStateOf(false) }
     var dockHasFocus by remember { mutableStateOf(false) }
     var dockPressed by remember { mutableStateOf(false) }
@@ -266,11 +273,25 @@ private fun PostScreenContent(
         favoriteFolderUiState !is FavoriteFolderUiState.Closed || dockPressed ||
         viewerUrl.value != null || imeVisible || dockHasFocus || touchExploration
     val readingState = if (webFallback.value) null else s as? PostUiState.Success
-    val readingPage = readingState?.let {
-        readingPageForVisibleIndex(
-            it.posts, listState.firstVisibleItemIndex, it.fromCache, it.page, it.totalPages
-        )
-    } ?: 1
+    // A long opening floor shares the outer list so offscreen blocks stay unmeasured.
+    val openingBodyChunks = remember(readingState) {
+        val state = readingState ?: return@remember emptyList()
+        val opening = state.posts.firstOrNull()?.takeIf { it.lou == 0 } ?: return@remember emptyList()
+        val visible = state.renderData[opening.renderKey()]?.body.orEmpty()
+            .filterNot { it is PostBlock.Text && it.text.isBlank() }
+        if (visible.size < 20) emptyList() else visible.chunked(4)
+    }
+    val extraOpeningRows = (openingBodyChunks.size - 1).coerceAtLeast(0)
+    val readingPage by remember(readingState, listState, onlyAuthor, extraOpeningRows) {
+        derivedStateOf(structuralEqualityPolicy()) {
+            readingState?.let {
+                if (onlyAuthor) it.page else readingPageForVisibleIndex(
+                    it.posts, listState.firstVisibleItemIndex, it.fromCache, it.page, it.totalPages,
+                    it.pageSize, extraOpeningRows
+                )
+            } ?: 1
+        }
+    }
 
     LaunchedEffect(readingDockMode) { dockState.updateMode(readingDockMode) }
     LaunchedEffect(dockState.stage, dockState.timerEpoch, dockBlocked) {
@@ -458,16 +479,14 @@ private fun PostScreenContent(
             Toast.makeText(ctx, it, Toast.LENGTH_LONG).show()
             if (replySucceeded) {
                 replyOpen = false
-                replyText = ""
             }
             viewModel.consumeReplyResult()
         }
     }
 
     val latestReplyOpen by rememberUpdatedState(replyOpen)
-    val latestReplyText by rememberUpdatedState(replyText)
     DisposableEffect(Unit) {
-        onDispose { if (latestReplyOpen) viewModel.saveDraft(latestReplyText, immediate = true) }
+        onDispose { if (latestReplyOpen) viewModel.flushReplyDraft() }
     }
 
     // 滚到底部附近自动加载下一页（无限滚动）
@@ -487,23 +506,26 @@ private fun PostScreenContent(
         val current = s as? PostUiState.Success ?: return@LaunchedEffect
         val target = targetFloor ?: return@LaunchedEffect
         val index = current.posts.indexOfFirst { it.lou >= target }.takeIf { it >= 0 } ?: 0
-        listState.scrollToItem(postLazyItemIndex(index, current.fromCache))
+        listState.scrollToItem(postLazyItemIndex(index, current.fromCache, extraOpeningRows))
         // Save the floor only after the target is actually on screen; the old
         // firstVisibleItemIndex can still point at the preceding page meanwhile.
-        current.posts.getOrNull(visiblePostIndex(listState.firstVisibleItemIndex, current.fromCache))
-            ?.let { viewModel.updateReadFloor(it.lou) }
         viewModel.consumeTargetFloor()
+        current.posts.getOrNull(visiblePostIndex(listState.firstVisibleItemIndex, current.fromCache, extraOpeningRows))
+            ?.let { viewModel.updateReadFloor(it.lou) }
     }
 
     LaunchedEffect(s, listState, targetFloor, webFallback.value) {
         if (webFallback.value || targetFloor != null) return@LaunchedEffect
         val current = s as? PostUiState.Success ?: return@LaunchedEffect
-        snapshotFlow { listState.firstVisibleItemIndex to listState.isScrollInProgress }
+        snapshotFlow {
+            visiblePostIndex(listState.firstVisibleItemIndex, current.fromCache, extraOpeningRows) to
+                listState.isScrollInProgress
+        }
             .distinctUntilChanged()
             .collect { (index, scrolling) ->
                 // A newly requested target wins over the old idle list anchor.
                 if (!scrolling && viewModel.targetFloor.value == null) {
-                    current.posts.getOrNull(visiblePostIndex(index, current.fromCache))
+                    current.posts.getOrNull(index)
                         ?.let { viewModel.updateReadFloor(it.lou) }
                 }
             }
@@ -517,7 +539,6 @@ private fun PostScreenContent(
         // 网页模式仍保留 Android 左侧边缘的系统预测性返回。
         contentSwipeEnabled = !webFallback.value
     ) {
-        NgaBackdropScope {
         Box(
             Modifier.fillMaxSize()
                 .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
@@ -533,6 +554,11 @@ private fun PostScreenContent(
             verticalAlignment = Alignment.CenterVertically
         ) {
             if (onShowBoards != null && layoutPolicy.readerTwoPane) {
+                IconButton(onClick = { nav.popBackStack() }, modifier = Modifier.size(48.dp)) {
+                    Icon(Icons.AutoMirrored.Filled.ArrowBack,
+                        contentDescription = if (boardName != null) "返回主题列表" else "返回",
+                        modifier = Modifier.size(19.dp), tint = MaterialTheme.colorScheme.primary)
+                }
                 IconButton(onClick = onShowBoards, modifier = Modifier.size(48.dp)) {
                     Icon(Icons.Filled.Menu, contentDescription = "打开版块导航",
                         modifier = Modifier.size(20.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -553,7 +579,8 @@ private fun PostScreenContent(
                 ) {
                     Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = null,
                         modifier = Modifier.size(19.dp), tint = MaterialTheme.colorScheme.primary)
-                    Text("主题列表", color = MaterialTheme.colorScheme.primary,
+                    Text(if (boardName != null) "主题列表" else "返回",
+                        color = MaterialTheme.colorScheme.primary,
                         style = MaterialTheme.typography.labelLarge)
                 }
                 Spacer(Modifier.weight(1f))
@@ -584,12 +611,20 @@ private fun PostScreenContent(
                 }
                     DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
                         DropdownMenuItem(
+                            text = { Text(if (viewModel.cacheOnly) "返回在线主题" else "查看缓存主题") },
+                            onClick = {
+                                menuOpen = false
+                                webFallback.value = false
+                                viewModel.toggleCache(readingPage)
+                            }
+                        )
+                        DropdownMenuItem(
+                            enabled = !viewModel.cacheOnly,
                             text = { Text("回复帖子") },
                             leadingIcon = { Icon(Icons.AutoMirrored.Filled.Reply, null) },
                             onClick = {
                                 menuOpen = false
-                                viewModel.setReplyTarget(null)
-                                replyText = savedDraft
+                                viewModel.prepareReplyDraft()
                                 replyOpen = true
                             }
                         )
@@ -611,6 +646,7 @@ private fun PostScreenContent(
                             }
                         )
                         DropdownMenuItem(
+                            enabled = !viewModel.cacheOnly,
                             text = { Text(if (onlyAuthor) "查看全部回复" else "只看楼主") },
                             leadingIcon = { Icon(Icons.Filled.PersonSearch, null) },
                             onClick = {
@@ -683,14 +719,16 @@ private fun PostScreenContent(
             }
         }
         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant, thickness = 1.dp)
-        ReaderFloorProgressBar(readingState, listState, totalRows)
+        ReaderFloorProgressBar(readingState, listState, totalRows, extraOpeningRows)
+        if (notificationTargetMissing && readingState != null) {
+            TextButton(onClick = { webFallback.value = true }) {
+                Text("本页未找到提醒楼层 · 在网页版定位")
+            }
+        }
         if (webFallback.value) {
-            // A WebView rendered inside the pull-to-refresh haze source gets captured into
-            // another GPU layer. On long NGA pages Chromium can run out of tile memory and
-            // repeatedly paint an empty frame, so let the WebView own its content area.
             Box(Modifier.weight(1f).fillMaxWidth()) {
                 if (webCookiesReady) {
-                    WebPageView(viewModel.tid, ngaDomain)
+                    WebPageView(NgaDomains.url(ngaDomain, viewModel.webReadPath()))
                 } else {
                     Box(Modifier.fillMaxSize(), Alignment.Center) {
                         CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
@@ -701,18 +739,22 @@ private fun PostScreenContent(
         PullToRefreshBox(
             isRefreshing = isRefreshing,
             onRefresh = viewModel::refresh,
-            modifier = Modifier.weight(1f).fillMaxWidth().ngaBackdropSource()
+            modifier = Modifier.weight(1f).fillMaxWidth()
         ) {
+            val loadedAlpha = rememberLoadedContentAlpha(s is PostUiState.Success)
             when (val cur = s) {
                 is PostUiState.Loading -> Box(Modifier.fillMaxSize(), Alignment.Center) {
                     CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
                 }
-                is PostUiState.Error -> ErrorView(cur.msg, cur.raw) { webFallback.value = true }
+                is PostUiState.Error -> if (viewModel.cacheOnly) {
+                    TextButton(onClick = { viewModel.toggleCache(readingPage) }) { Text(cur.msg + " · 返回在线主题") }
+                } else PostErrorView(cur.msg, viewModel::retryPage) { webFallback.value = true }
                 is PostUiState.Success -> {
                     val posts = cur.posts
                     val firstReplyPid = posts.firstOrNull { it.lou > 0 }?.pid
                     LazyColumn(
                         Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surface)
+                            .loadedSurfaceFade(loadedAlpha, MaterialTheme.colorScheme.surface)
                             .nestedScroll(dockState.nestedScrollConnection)
                             .testTag("post-reading-list"),
                         state = listState,
@@ -721,7 +763,7 @@ private fun PostScreenContent(
                         if (cur.fromCache) {
                             item(key = "offline-banner", contentType = "offline-banner") {
                                 Text(
-                                    "当前显示离线缓存 · 下拉刷新可重试",
+                                    if (viewModel.cacheOnly) "正在查看缓存主题" else cur.cacheReason?.let { "正在显示缓存 · ${it.take(80)}" } ?: "当前显示离线缓存 · 下拉刷新可重试",
                                     style = MaterialTheme.typography.labelMedium,
                                     color = MaterialTheme.colorScheme.onSecondaryContainer,
                                     modifier = Modifier.fillMaxWidth()
@@ -731,10 +773,18 @@ private fun PostScreenContent(
                             }
                         }
                         items(
-                            posts,
-                            key = { it.pid.ifBlank { it.lou } },
-                            contentType = { "post-floor" }
-                        ) { post ->
+                            posts.size + extraOpeningRows,
+                            key = { row ->
+                                val post = posts[visiblePostIndex(row, false, extraOpeningRows)]
+                                if (row in 1..extraOpeningRows) "opening:${post.renderKey()}:$row"
+                                else post.pid.ifBlank { post.lou }
+                            },
+                            contentType = { row -> if (row in 1..extraOpeningRows) "opening-body" else "post-floor" }
+                        ) { row ->
+                            val post = posts[visiblePostIndex(row, false, extraOpeningRows)]
+                            val openingBlocks = openingBodyChunks.getOrNull(row)
+                            val showStart = openingBlocks == null || row == 0
+                            val showEnd = openingBlocks == null || row == extraOpeningRows
                             Box(Modifier.fillMaxWidth()) {
                             Box(Modifier.align(Alignment.Center).widthIn(max = 720.dp).fillMaxWidth()) {
                             PostCard(
@@ -745,20 +795,30 @@ private fun PostScreenContent(
                                 boardName = boardName,
                                 isFirstReply = post.pid == firstReplyPid,
                                 replyCount = (totalRows - 1).coerceAtLeast(0),
+                                partBody = openingBlocks,
+                                showStart = showStart,
+                                showEnd = showEnd,
                                 onImage = { viewerUrl.value = it },
                                 onJumpToFloor = { floor ->
                                     val idx = posts.indexOfFirst { it.lou == floor }
                                     if (idx >= 0) {
                                         scope.launch {
-                                            listState.animateScrollToItem(postLazyItemIndex(idx, cur.fromCache))
+                                            listState.scrollToItemWithMotion(postLazyItemIndex(idx, cur.fromCache, extraOpeningRows))
                                         }
                                     } else {
                                         Toast.makeText(ctx, "该楼层尚未加载", Toast.LENGTH_SHORT).show()
                                     }
                                 },
-                                onReply = { target, quote ->
+                                onReply = reply@{ target, quote ->
+                                    if (viewModel.cacheOnly) {
+                                        Toast.makeText(ctx, "请先返回在线主题", Toast.LENGTH_SHORT).show()
+                                        return@reply
+                                    }
+                                    if (target.pid.isBlank()) {
+                                        Toast.makeText(ctx, "无法识别回复楼层", Toast.LENGTH_SHORT).show()
+                                        return@reply
+                                    }
                                     viewModel.setReplyTarget(target, quote)
-                                    replyText = ""
                                     replyOpen = true
                                 },
                                 onOpenUser = { target ->
@@ -785,7 +845,7 @@ private fun PostScreenContent(
                                 }
                             }
                             }
-                            HorizontalDivider(
+                            if (showEnd) HorizontalDivider(
                                 color = MaterialTheme.colorScheme.outlineVariant,
                                 modifier = Modifier.padding(horizontal = 20.dp)
                             )
@@ -827,30 +887,40 @@ private fun PostScreenContent(
                     }
                 }
             }
+            refreshError?.let {
+                TextButton(
+                    onClick = viewModel::refresh,
+                    modifier = Modifier.align(Alignment.TopCenter)
+                        .background(MaterialTheme.colorScheme.errorContainer)
+                ) {
+                    Text("刷新失败 · 重试", color = MaterialTheme.colorScheme.onErrorContainer)
+                }
+            }
         }
         }
         }
-        if (readingState != null && readingState.posts.isNotEmpty()) {
+        if (!viewModel.cacheOnly && readingState != null && readingState.posts.isNotEmpty()) {
+            val dockVisible = dockState.stage != ReaderDockStage.HIDDEN && !replyOpen &&
+                !pagePickerOpen && !jumpOpen && viewerUrl.value == null && !imeVisible
             AnimatedVisibility(
-                visible = dockState.stage != ReaderDockStage.HIDDEN && !replyOpen &&
-                    !pagePickerOpen && !jumpOpen && viewerUrl.value == null && !imeVisible,
+                visible = dockVisible,
                 modifier = Modifier.align(Alignment.BottomCenter)
                     .fillMaxWidth().padding(horizontal = 8.dp, vertical = 12.dp),
-                enter = fadeIn(tween(180)) + slideInVertically(tween(180)) { it / 2 },
-                exit = fadeOut(tween(180)) + slideOutVertically(tween(180)) { it / 2 }
+                enter = NgaMotion.overlayEnter,
+                exit = NgaMotion.overlayExit
             ) {
             BoxWithConstraints(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
             val localReaderWidthDp = maxWidth.value
             ReaderDock(
-                stage = dockState.stage,
+                stage = dockState.lastVisibleStage,
+                interactive = dockVisible,
                 replyCount = (totalRows - 1).coerceAtLeast(0),
                 isFavorite = fav,
                 onlyAuthor = onlyAuthor,
                 onExpand = dockState::expand,
                 onFavorite = viewModel::toggleFavorite,
                 onReply = {
-                    viewModel.setReplyTarget(null)
-                    replyText = savedDraft
+                    viewModel.prepareReplyDraft()
                     replyOpen = true
                 },
                 onJump = {
@@ -867,7 +937,6 @@ private fun PostScreenContent(
             )
             }
             }
-        }
         }
         }
     }
@@ -981,10 +1050,11 @@ private fun PostScreenContent(
 
     // 可展开的回复编辑器：为键盘、长文本和后续引用/图片工具栏预留空间。
     if (replyOpen) {
+        val editorReady = draftFeedback != DraftFeedback.Loading && draftFeedback != DraftFeedback.RestoreFailed
         ModalBottomSheet(
             onDismissRequest = {
                 if (!replying) {
-                    viewModel.saveDraft(replyText, immediate = true)
+                    viewModel.flushReplyDraft()
                     replyOpen = false
                 }
             },
@@ -1007,14 +1077,14 @@ private fun PostScreenContent(
                     )
                     Spacer(Modifier.weight(1f))
                     TextButton(onClick = {
-                        viewModel.saveDraft(replyText, immediate = true)
+                        viewModel.flushReplyDraft()
                         replyOpen = false
                     }, enabled = !replying) {
                         Text("取消")
                     }
                     TextButton(
-                        onClick = { viewModel.reply(replyText) },
-                        enabled = !replying && replyText.isNotBlank()
+                        onClick = { viewModel.reply(savedDraft) },
+                        enabled = editorReady && !replying && savedDraft.isNotBlank()
                     ) {
                         if (replying) {
                             CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
@@ -1023,12 +1093,13 @@ private fun PostScreenContent(
                         }
                     }
                 }
+                if (editorReady && !replying && savedDraft.isNotBlank()) {
+                    TextButton(onClick = { confirmClearReplyDraft = true }) { Text("清空此草稿") }
+                }
                 OutlinedTextField(
-                    value = replyText,
-                    onValueChange = {
-                        replyText = it
-                        viewModel.saveDraft(it)
-                    },
+                    value = savedDraft,
+                    onValueChange = { viewModel.saveDraft(it) },
+                    enabled = editorReady && !replying,
                     placeholder = { Text("写下你的回复……") },
                     minLines = 5,
                     maxLines = 10,
@@ -1036,7 +1107,7 @@ private fun PostScreenContent(
                 )
                 TextButton(
                     onClick = {
-                        viewModel.saveDraft(replyText, immediate = true)
+                        viewModel.flushReplyDraft()
                         replyOpen = false
                         nav.navigate(
                             Routes.webReplyRoute(
@@ -1046,17 +1117,42 @@ private fun PostScreenContent(
                             )
                         )
                     },
-                    modifier = Modifier.align(Alignment.End)
+                    modifier = Modifier.align(Alignment.End),
+                    enabled = editorReady && !replying
                 ) {
                     Text("图片、附件与高级格式")
                 }
                 Text(
-                    "内容会自动保存为草稿；只有服务器明确确认成功后编辑器才会关闭。",
+                    draftFeedback.label,
                     style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    color = if (draftFeedback == DraftFeedback.SaveFailed ||
+                        draftFeedback == DraftFeedback.RestoreFailed) MaterialTheme.colorScheme.error
+                        else MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(top = 10.dp)
                 )
+                if (draftFeedback == DraftFeedback.SaveFailed) {
+                    TextButton(onClick = viewModel::flushReplyDraft) {
+                        Text("重试保存")
+                    }
+                } else if (draftFeedback == DraftFeedback.RestoreFailed) {
+                    TextButton(onClick = viewModel::retryReplyDraft) { Text("重试读取") }
+                }
             }
+        }
+        if (confirmClearReplyDraft) {
+            AlertDialog(
+                onDismissRequest = { confirmClearReplyDraft = false },
+                title = { Text("清空此草稿？") },
+                confirmButton = {
+                    TextButton(onClick = {
+                        confirmClearReplyDraft = false
+                        viewModel.discardDraft()
+                    }) { Text("清空") }
+                },
+                dismissButton = {
+                    TextButton(onClick = { confirmClearReplyDraft = false }) { Text("保留草稿") }
+                }
+            )
         }
     }
 }
@@ -1066,51 +1162,64 @@ internal fun readingPageForVisibleIndex(
     firstVisibleItemIndex: Int,
     fromCache: Boolean,
     fallbackPage: Int,
-    totalPages: Int
+    totalPages: Int,
+    pageSize: Int = LEGACY_POST_PAGE_SIZE,
+    extraOpeningRows: Int = 0
 ): Int {
     if (posts.isEmpty()) return fallbackPage
-    val postIndex = visiblePostIndex(firstVisibleItemIndex, fromCache).coerceAtMost(posts.lastIndex)
-    return (posts[postIndex].lou / 30 + 1).coerceIn(1, totalPages.coerceAtLeast(1))
+    val postIndex = visiblePostIndex(firstVisibleItemIndex, fromCache, extraOpeningRows)
+        .coerceAtMost(posts.lastIndex)
+    return pageForFloor(posts[postIndex].lou, pageSize).coerceIn(1, totalPages.coerceAtLeast(1))
 }
 
-/** LazyColumn's offline banner is an item, but it is not a floor. */
-internal fun postLazyItemIndex(postIndex: Int, fromCache: Boolean): Int =
-    postIndex + if (fromCache) 1 else 0
+/** The offline banner and opening continuations occupy rows without adding floors. */
+internal fun postLazyItemIndex(postIndex: Int, fromCache: Boolean, extraOpeningRows: Int = 0): Int =
+    postIndex + (if (fromCache) 1 else 0) + (if (postIndex > 0) extraOpeningRows else 0)
 
-internal fun visiblePostIndex(firstVisibleItemIndex: Int, fromCache: Boolean): Int =
-    (firstVisibleItemIndex - if (fromCache) 1 else 0).coerceAtLeast(0)
+internal fun visiblePostIndex(
+    firstVisibleItemIndex: Int,
+    fromCache: Boolean,
+    extraOpeningRows: Int = 0
+): Int =
+    (firstVisibleItemIndex - (if (fromCache) 1 else 0) - extraOpeningRows).coerceAtLeast(0)
 
-/** The only composable that observes per-pixel scroll offset; the full reader stays stable. */
+/** Per-pixel scroll invalidates this strip's drawing without measuring the reader. */
 @Composable
 private fun ReaderFloorProgressBar(
     readingState: PostUiState.Success?,
     listState: LazyListState,
-    totalRows: Int
+    totalRows: Int,
+    extraOpeningRows: Int
 ) {
-    val progress by remember(readingState, listState, totalRows) {
-        derivedStateOf {
+    val progress by remember(readingState, listState, totalRows, extraOpeningRows) {
+        derivedStateOf(structuralEqualityPolicy()) {
             readingState?.let { state ->
+                val firstVisible = listState.firstVisibleItemIndex
                 readingFloorProgress(
                     state.posts,
-                    listState.firstVisibleItemIndex,
+                    firstVisible,
                     listState.firstVisibleItemScrollOffset,
                     listState.layoutInfo.visibleItemsInfo.firstOrNull {
-                        it.index == listState.firstVisibleItemIndex
+                        it.index == firstVisible
                     }?.size ?: 0,
                     state.fromCache,
-                    totalRows
+                    totalRows,
+                    extraOpeningRows
                 )
             }
         }
     }
-    Box(Modifier.fillMaxWidth().height(2.dp)
-        .background(MaterialTheme.colorScheme.surfaceVariant)) {
-        val widthFraction = progress
-        if (widthFraction != null && widthFraction > 0f) {
-            Box(Modifier.fillMaxWidth(widthFraction).height(2.dp)
-                .background(MaterialTheme.colorScheme.primary))
+    val track = MaterialTheme.colorScheme.surfaceVariant
+    val active = MaterialTheme.colorScheme.primary
+    Box(Modifier.fillMaxWidth().height(2.dp).drawBehind {
+        drawRect(track)
+        val fraction = progress ?: 0f
+        if (fraction > 0f) {
+            val width = size.width * fraction
+            val start = if (layoutDirection == LayoutDirection.Rtl) size.width - width else 0f
+            drawRect(active, topLeft = Offset(start, 0f), size = Size(width, size.height))
         }
-    }
+    })
 }
 
 /** Floor-based progress stays stable when more pages load or an offline banner is inserted. */
@@ -1120,16 +1229,23 @@ internal fun readingFloorProgress(
     firstVisibleItemScrollOffset: Int,
     firstVisibleItemSize: Int,
     fromCache: Boolean,
-    totalRows: Int
+    totalRows: Int,
+    extraOpeningRows: Int = 0
 ): Float? {
     if (totalRows <= 0 || posts.isEmpty()) return null
-    val postIndex = visiblePostIndex(firstVisibleItemIndex, fromCache).coerceAtMost(posts.lastIndex)
-    val postItemIndex = postLazyItemIndex(postIndex, fromCache)
+    val postIndex = visiblePostIndex(firstVisibleItemIndex, fromCache, extraOpeningRows)
+        .coerceAtMost(posts.lastIndex)
+    val postItemIndex = postLazyItemIndex(postIndex, fromCache, extraOpeningRows)
+    val rowOffset = firstVisibleItemIndex - postItemIndex
+    val extraRows = if (postIndex == 0) extraOpeningRows else 0
+    val rowFraction = if (firstVisibleItemSize > 0) {
+        (firstVisibleItemScrollOffset.toFloat() / firstVisibleItemSize).coerceIn(0f, 1f)
+    } else 0f
     val fraction = when {
-        firstVisibleItemIndex < postItemIndex -> 0f // offline banner
-        firstVisibleItemIndex > postItemIndex -> 1f // footer after the last loaded floor
-        firstVisibleItemSize <= 0 -> 0f
-        else -> (firstVisibleItemScrollOffset.toFloat() / firstVisibleItemSize).coerceIn(0f, 1f)
+        rowOffset < 0 -> 0f // offline banner
+        rowOffset > extraRows -> 1f // footer after the last loaded floor
+        // Later opening rows have no measured height yet; interpolate within the current row.
+        else -> (rowOffset + rowFraction) / (extraRows + 1)
     }
     return ((posts[postIndex].lou.coerceAtLeast(0) + fraction) / totalRows)
         .coerceIn(0f, 1f)
@@ -1156,13 +1272,16 @@ private fun PostCard(
     boardName: String?,
     isFirstReply: Boolean,
     replyCount: Int,
+    partBody: List<PostBlock>?,
+    showStart: Boolean,
+    showEnd: Boolean,
     onImage: (String) -> Unit,
     onJumpToFloor: (Int) -> Unit,
     onReply: (Post, Boolean) -> Unit,
     onOpenUser: (Post) -> Unit,
     onFloorMenuChanged: (Boolean) -> Unit
 ) {
-    val blocks = renderData?.body.orEmpty()
+    val blocks = partBody ?: renderData?.body.orEmpty()
     val sigBlocks = renderData?.signature.orEmpty()
     val showSignatures = LocalShowSignatures.current
     val context = LocalContext.current
@@ -1178,19 +1297,23 @@ private fun PostCard(
         lineHeight = replyBody.lineHeight * if (mediumReading) 27.5f / 22f else 25f / 22f
     )
     var floorMenuOpen by remember(post.pid) { mutableStateOf(false) }
-    LaunchedEffect(floorMenuOpen) { onFloorMenuChanged(floorMenuOpen) }
-    DisposableEffect(post.pid) { onDispose { onFloorMenuChanged(false) } }
+    if (floorMenuOpen) {
+        DisposableEffect(post.pid) {
+            onFloorMenuChanged(true)
+            onDispose { onFloorMenuChanged(false) }
+        }
+    }
 
     Column(
         Modifier.fillMaxWidth()
-            .background(MaterialTheme.colorScheme.surface)
             .padding(
                 start = if (mediumReading) 40.dp else 24.dp,
                 end = if (mediumReading) 40.dp else 24.dp,
-                top = if (mainBody) (if (mediumReading) 32.dp else 24.dp) else 18.dp,
-                bottom = if (mainBody) 20.dp else 16.dp
+                top = if (!showStart) 0.dp else if (mainBody) (if (mediumReading) 32.dp else 24.dp) else 18.dp,
+                bottom = if (!showEnd) 0.dp else if (mainBody) 20.dp else 16.dp
             )
     ) {
+        if (showStart) {
         if (mainBody) {
             Row(verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -1336,6 +1459,7 @@ private fun PostCard(
         } else {
             Spacer(Modifier.height(10.dp))
         }
+        }
         // 正文
         Column(Modifier.fillMaxWidth().testTag("post-body")) {
             blocks.forEach { block -> RenderBlock(block, onImage, onJumpToFloor, bodyStyle) }
@@ -1352,7 +1476,7 @@ private fun PostCard(
             }
         }
         // 签名
-        if (showSignatures && sigBlocks.isNotEmpty()) {
+        if (showEnd && showSignatures && sigBlocks.isNotEmpty()) {
             Spacer(Modifier.height(8.dp))
             Spacer(Modifier.fillMaxWidth().height(1.dp).background(MaterialTheme.colorScheme.outlineVariant))
             Spacer(Modifier.height(6.dp))
@@ -1360,7 +1484,7 @@ private fun PostCard(
                 sigBlocks.forEach { block -> RenderBlock(block, onImage, onJumpToFloor, baseBody) }
             }
         }
-        if (post.comments.isNotEmpty()) {
+        if (showEnd && post.comments.isNotEmpty()) {
             Spacer(Modifier.height(18.dp))
             val commentAccent = MaterialTheme.colorScheme.primary.copy(alpha = 0.7f)
             Row(
@@ -1500,6 +1624,7 @@ private fun RenderBlock(
                 var retryKey by remember(block.url) { mutableStateOf(0) }
                 key(retryKey) {
                     var state by remember { mutableStateOf(ContentImageState.Loading) }
+                    val loadedAlpha = rememberLoadedContentAlpha(state == ContentImageState.Success)
                     Box(
                         modifier = Modifier.fillMaxWidth().heightIn(max = 420.dp)
                             .padding(vertical = 16.dp)
@@ -1515,6 +1640,7 @@ private fun RenderBlock(
                             onSuccess = { state = ContentImageState.Success },
                             onError = { state = ContentImageState.Error },
                             modifier = Modifier.fillMaxWidth().heightIn(max = 420.dp)
+                                .graphicsLayer { alpha = loadedAlpha.value }
                                 .testTag(if (state == ContentImageState.Success) "post-image-loaded" else "post-image-pending")
                                 .then(
                                     if (state == ContentImageState.Success) {
@@ -1736,7 +1862,12 @@ private fun RenderBlock(
             }
         }
         is PostBlock.Collapse -> {
-            var expanded by remember(block) { mutableStateOf(false) }
+            var expanded by rememberSaveable(block) { mutableStateOf(false) }
+            val rotation = animateFloatAsState(
+                targetValue = if (expanded) 180f else 0f,
+                animationSpec = tween(NgaMotion.StateMillis),
+                label = "Collapsed post arrow"
+            )
             Surface(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -1749,7 +1880,11 @@ private fun RenderBlock(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clickable { expanded = !expanded }
+                            .semantics { stateDescription = if (expanded) "已展开" else "已收起" }
+                            .clickable(
+                                role = Role.Button,
+                                onClickLabel = if (expanded) "收起" else "展开"
+                            ) { expanded = !expanded }
                             .padding(horizontal = 12.dp, vertical = 11.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
@@ -1760,9 +1895,9 @@ private fun RenderBlock(
                             color = MaterialTheme.colorScheme.primary
                         )
                         Icon(
-                            imageVector = if (expanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
-                            contentDescription = if (expanded) "收起" else "展开",
-                            modifier = Modifier.size(21.dp),
+                            imageVector = Icons.Default.ExpandMore,
+                            contentDescription = null,
+                            modifier = Modifier.size(21.dp).graphicsLayer { rotationZ = rotation.value },
                             tint = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
@@ -1866,9 +2001,8 @@ private fun Modifier.leadingAccent(color: Color): Modifier = drawBehind {
     )
 }
 
-/** JSON 解析失败时的错误视图：主操作按钮置顶。 */
 @Composable
-private fun ErrorView(msg: String, raw: String, onWebFallback: () -> Unit) {
+internal fun PostErrorView(msg: String, onRetry: () -> Unit, onWebFallback: () -> Unit) {
     Column(
         Modifier.fillMaxSize()
             .verticalScroll(rememberScrollState())
@@ -1881,30 +2015,13 @@ private fun ErrorView(msg: String, raw: String, onWebFallback: () -> Unit) {
         )
         Spacer(Modifier.height(16.dp))
         Button(
-            onClick = onWebFallback,
+            onClick = onRetry,
             modifier = Modifier.fillMaxWidth().height(48.dp)
         ) {
-            Text("用网页版打开", style = MaterialTheme.typography.titleSmall)
+            Text("重新加载", style = MaterialTheme.typography.titleSmall)
         }
-        Text(
-            "JSON 解析失败（NGA 服务器响应可能被截断）。网页版不受影响，可直接浏览、翻页。",
-            style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.padding(top = 10.dp)
-        )
-        if (raw.isNotBlank()) {
-            Spacer(Modifier.height(16.dp))
-            Text(
-                "原始返回（诊断用，前 800 字）",
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-            Text(
-                raw.take(800),
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
-                modifier = Modifier.padding(top = 6.dp)
-            )
+        TextButton(onClick = onWebFallback, modifier = Modifier.fillMaxWidth()) {
+            Text("用网页版打开")
         }
     }
 }
@@ -1913,7 +2030,7 @@ private fun ErrorView(msg: String, raw: String, onWebFallback: () -> Unit) {
  * 网页版回退：JSON 解析失败时，直接用 WebView 打开 NGA 原始帖子网页。
  */
 @Composable
-private fun WebPageView(tid: String, ngaDomain: String) {
+private fun WebPageView(url: String) {
     AndroidView(
         modifier = Modifier.fillMaxSize(),
         factory = { c ->
@@ -1934,7 +2051,6 @@ private fun WebPageView(tid: String, ngaDomain: String) {
             }
         },
         update = { w ->
-            val url = NgaDomains.url(ngaDomain, "read.php?tid=$tid")
             // Use a tag instead of comparing w.url: some compatibility domains redirect
             // to the main site, and comparing URLs would otherwise create a reload loop.
             if (w.tag != url) {

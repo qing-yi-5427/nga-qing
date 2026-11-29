@@ -21,13 +21,21 @@ class PaneLayoutTest {
     }
 
     @Test fun verticalHingeWithNarrowReadingSideUsesOneSafePane() {
-        val fold = FoldGeometry(FoldBounds(425f, 0f, 435f, 608f), vertical = true, separating = true)
+        val fold = FoldGeometry(FoldBounds(500f, 0f, 510f, 608f), vertical = true, separating = true)
         val pane = calculatePaneLayout(860f, 608f, fold)
         assertFalse(pane.isTwoPane)
         assertTrue(
             pane.singlePaneLeft + pane.singlePaneWidth <= fold.bounds.left ||
                 pane.singlePaneLeft >= fold.bounds.right
         )
+    }
+
+    @Test fun centeredHingeKeepsPhoneWidthArticleUsable() {
+        val fold = FoldGeometry(FoldBounds(376f, 0f, 384f, 608f), vertical = true, separating = true)
+        val pane = calculatePaneLayout(760f, 608f, fold)
+        assertTrue(pane.isTwoPane)
+        assertEquals(368f, pane.detailWidth)
+        assertFalse(pane.hasResizableDivider)
     }
 
     @Test fun sufficientlyWideVerticalHingeKeepsEachPaneReadable() {

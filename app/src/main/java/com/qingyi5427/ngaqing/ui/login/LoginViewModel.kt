@@ -68,39 +68,22 @@ class LoginViewModel @Inject constructor(
         }
     }
 
-    /**
-     * Called from WebViewClient.onPageFinished. The NGA page may write passport
-     * cookies after a refresh, so we re-check on every load.
-     * Auto-navigates to boards once credentials appear. Does NOT surface an error
-     * here (the user may simply not be logged in yet on this particular load).
-     */
-    fun onPageFinished(url: String?) {
-        if (captured) return
-        viewModelScope.launch {
-            val ok = loginHelper.captureAndSave(listOfNotNull(url))
-            if (ok) {
-                captured = true
-                _state.value = LoginState.Success
-            }
-        }
+    fun retryLogin() {
+        if (_state.value is LoginState.Error) _state.value = LoginState.Idle
     }
 
-    /**
-     * Manual fallback triggered by the "完成登录" button. Surfaces an error if no
-     * credentials are present (e.g. the user completed the site's login flow but
-     * the WebView has not received the resulting cookies yet).
-     */
-    fun tryCapture() {
-        if (captured) return
-        _state.value = LoginState.Checking
-        viewModelScope.launch {
-            val ok = loginHelper.captureAndSave()
-            if (ok) {
+    suspend fun checkPassport() {
+        if (captured || _state.value != LoginState.Idle) return
+        try {
+            if (loginHelper.captureAndSave(onCandidate = { _state.value = LoginState.Checking })) {
                 captured = true
                 _state.value = LoginState.Success
-            } else {
-                _state.value = LoginState.Error("未检测到登录凭证。请完成网页的账号或验证流程；也可让另一设备扫描本页二维码。扫码后若未生效，请刷新页面再检测。")
-            }
+            } else _state.value = LoginState.Idle
+        } catch (e: CancellationException) {
+            _state.value = LoginState.Idle
+            throw e
+        } catch (e: Exception) {
+            _state.value = LoginState.Error("无法验证 NGA 会话，请检查网络或重新登录")
         }
     }
 
