@@ -19,8 +19,8 @@ android {
         applicationId = "com.qingyi5427.ngaqing"
         minSdk = 24
         targetSdk = 35
-        versionCode = 16
-        versionName = "1.3.1-rc5"
+        versionCode = 17
+        versionName = "1.3.1-rc6"
         // The app is Chinese. Keep its default resources plus Chinese variants
         // and English for system-provided Compose controls.
         resourceConfigurations += listOf("zh", "zh-rCN", "zh-rTW", "zh-rHK", "en", "en-rGB")

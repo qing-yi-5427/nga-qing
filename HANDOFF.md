@@ -1,8 +1,12 @@
 # NGA 清漪 V8 交接（2026-10-10）
 
-## 当前发布：1.2.5（versionCode 10）
+## 预发布版 1.3.1-rc6（versionCode 17）
 
-当前应用源码基线为 `95a3443efe0aa3d082fcce535185942f4201416c`。1.2.5 的安装包、源码标签和核验记录统一见 [发布核验](docs/releases/1.2.5.md) 与 [GitHub Release](https://github.com/qing-yi-5427/nga-qing/releases/tag/v1.2.5)。下方保留各阶段历史记录；1.2.4 的限制与未发布状态不代表 1.2.5 当前结论。
+新版本的 [APK、校验文件与发布说明](https://github.com/qing-yi-5427/nga-qing/releases/tag/v1.3.1-rc6) 对应 [v1.3.1-rc6 源码](https://github.com/qing-yi-5427/nga-qing/tree/v1.3.1-rc6)。界面变化详见[改版对照](docs/audits/2026-12-12-ui.md)。
+
+## 稳定版 1.2.5（versionCode 10）
+
+1.2.5 应用源码基线为 `95a3443efe0aa3d082fcce535185942f4201416c`。安装包、源码标签和核验记录见 [发布核验](docs/releases/1.2.5.md) 与 [GitHub Release](https://github.com/qing-yi-5427/nga-qing/releases/tag/v1.2.5)。下方保留各阶段历史记录。
 
 
 ## 1.2.4 云收藏自动回读（2026-10-11）

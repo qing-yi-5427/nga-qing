@@ -2,7 +2,11 @@
 
 使用 Kotlin 和 Jetpack Compose 编写的非官方 NGA Android 客户端，支持 Android 7.0 及以上的 ARM64 设备。
 
-当前源码为 **1.3.1-rc5（versionCode 16）**。可查看[界面与交互改版前后对比](docs/audits/2026-12-12-ui.md)、[第三轮 APK 瘦身和真机性能实测](docs/audits/2026-12-12-round3.md)、[第二轮联网图标和交互复核](docs/audits/2026-12-12-round2.md)及[第一轮审查记录](docs/audits/2026-12-12-nga-qing.md)。下方下载链接和实机截图对应 **1.2.5（versionCode 10）**。
+**预发布版 1.3.1-rc6（versionCode 17）** · [下载 ARM64 APK](https://github.com/qing-yi-5427/nga-qing/releases/download/v1.3.1-rc6/nga-qing-1.3.1-rc6.apk) · [更新说明与校验文件](https://github.com/qing-yi-5427/nga-qing/releases/tag/v1.3.1-rc6)
+
+RC6 优化了启动、滚动和长帖解析，调整了版块目录、搜索、阅读和回复操作。详见[界面改版前后对比](docs/audits/2026-12-12-ui.md)、[安装包体积和真机性能实测](docs/audits/2026-12-12-round3.md)、[联网图标和交互复核](docs/audits/2026-12-12-round2.md)及[第一轮审查记录](docs/audits/2026-12-12-nga-qing.md)。这些开发阶段的记录使用 RC5 版本号，RC6 安装包的校验值见上方发布页。
+
+**稳定版 1.2.5（versionCode 10）**
 
 [下载 1.2.5 APK](https://github.com/qing-yi-5427/nga-qing/releases/download/v1.2.5/nga-qing-1.2.5-v8.apk) · [发布页与对应源码](https://github.com/qing-yi-5427/nga-qing/releases/tag/v1.2.5) · [APK 校验记录](docs/releases/1.2.5.md)
 
