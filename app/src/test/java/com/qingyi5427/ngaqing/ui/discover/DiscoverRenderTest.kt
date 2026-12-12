@@ -11,6 +11,9 @@ import androidx.compose.ui.unit.Density
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsSelected
+import androidx.compose.ui.test.assertIsNotSelected
+import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onNodeWithTag
@@ -19,6 +22,7 @@ import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollToIndex
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeUp
 import androidx.navigation.compose.rememberNavController
@@ -150,6 +154,13 @@ class DiscoverRenderTest {
                 "Board ${board.fid} visible icon/text group is off center: card=$card icon=$icon bottom=$bottom"
             }
         }
+        if (suffix == "cover") {
+            val tops = favorites.map {
+                compose.onNodeWithTag("discover-board-icon-${it.fid}", useUnmergedTree = true)
+                    .getUnclippedBoundsInRoot().top
+            }
+            assertTrue("Mixed subtitles must not stagger icons: $tops", abs((tops.first() - tops.last()).value) <= 1f)
+        }
         compose.runOnUiThread {
             saveNativeScreenshot(compose.activity, "v8-122-home-boards-$suffix.png")
         }
@@ -159,6 +170,16 @@ class DiscoverRenderTest {
         render(394f, 854f, "v8-discover-phoneP.png")
         compose.onAllNodesWithText("发现").assertCountEquals(2)
         compose.onNodeWithText("数码硬件").assertIsDisplayed()
+        val dock = compose.onNodeWithTag("root-bottom-dock").getUnclippedBoundsInRoot()
+        val second = compose.onNodeWithText(titles[1]).assertIsDisplayed().getUnclippedBoundsInRoot()
+        assertTrue("The dock must leave two discussion titles visible", second.bottom <= dock.top)
+        listOf(Routes.DISCOVER, Routes.BOARDS, Routes.FAVORITES, Routes.PROFILE).forEach { route ->
+            val tab = compose.onNodeWithTag("root-tab-$route").assertIsDisplayed()
+            if (route == Routes.DISCOVER) tab.assertIsSelected() else tab.assertIsNotSelected()
+            val bounds = tab.getUnclippedBoundsInRoot()
+            assertTrue("Tap target for $route is $bounds",
+                bounds.right - bounds.left >= 48.dp && bounds.bottom - bounds.top >= 48.dp)
+        }
     }
 
     @Test
@@ -371,6 +392,82 @@ class DiscoverRenderTest {
         }
         compose.onNodeWithText("当前无法连接 NGA，请检查网络后重试").assertIsDisplayed()
         compose.onNodeWithText("重试").assertIsDisplayed()
+    }
+
+    @Test
+    @Config(sdk = [33], qualifiers = "w394dp-h854dp")
+    fun blockedDiscussionOffersDirectoryAndCompactTopicOpensWithoutAHiddenList() {
+        val nav = mockk<androidx.navigation.NavHostController>(relaxed = true)
+        val vm = mockk<DiscoverViewModel>(relaxed = true)
+        val board = boards.first().copy(stid = "123", name = "数码 & 设备")
+        val ready = DiscoverState.Ready(listOf(board), board, discussions)
+        val feed = MutableStateFlow<DiscoverState>(ready.copy(
+            discussions = emptyList(), discussionError = "HTTP 403 Forbidden"))
+        every { vm.state } returns feed
+        every { vm.favoriteBoards } returns MutableStateFlow(emptyList())
+        every { vm.history } returns MutableStateFlow(emptyList())
+        compose.setContent {
+            NgaQingTheme {
+                RootPane(calculatePaneLayout(394f, 854f, null), nav, Routes.DISCOVER) {
+                    DiscoverScreen(nav, vm, guest = true)
+                }
+            }
+        }
+        compose.onAllNodesWithContentDescription("刷新讨论").assertCountEquals(0)
+        compose.onNodeWithText("其他版块").assertIsDisplayed().performClick()
+        verify(exactly = 1) { nav.navigate(Routes.BOARDS) }
+        compose.onNodeWithText("登录 NGA").performClick()
+        verify(exactly = 1) { nav.navigate(Routes.LOGIN) }
+        compose.onNodeWithText("重试").performClick()
+        verify(exactly = 1) { vm.refresh() }
+        compose.runOnIdle { feed.value = ready }
+        compose.onAllNodesWithText("登录 NGA").assertCountEquals(0)
+        compose.onNodeWithContentDescription("刷新讨论").assertIsDisplayed().performClick()
+        verify(exactly = 2) { vm.refresh() }
+        compose.onNodeWithText(titles.first()).assertIsDisplayed().performClick()
+        verify(exactly = 1) { nav.navigate(Routes.discussionRoute("1", board)) }
+        verify(exactly = 0) { nav.navigate(Routes.threadRoute(board.fid, board.name, board.stid)) }
+    }
+
+    @Test
+    @Config(sdk = [33], qualifiers = "w320dp-h568dp")
+    fun doubleTextKeepsSearchAndGuestRecoveryReachableAboveDock() {
+        val vm = mockk<DiscoverViewModel>(relaxed = true)
+        every { vm.state } returns MutableStateFlow<DiscoverState>(DiscoverState.Ready(
+            boards, boards.first(), emptyList(), discussionError = "HTTP 403"))
+        every { vm.favoriteBoards } returns MutableStateFlow(emptyList())
+        every { vm.history } returns MutableStateFlow(emptyList())
+        compose.setContent {
+            NgaQingTheme(themeMode = "dark") {
+                CompositionLocalProvider(LocalDensity provides Density(1f, 2f),
+                    LocalV8LayoutPolicy provides decideV8LayoutPolicy(320f, 568f, 2f)) {
+                    DiscoverScreen(rememberNavController(), vm, guest = true)
+                }
+            }
+        }
+        val search = compose.onNodeWithContentDescription("搜索主题与版块")
+            .assertIsDisplayed().getUnclippedBoundsInRoot()
+        assertTrue(search.right <= 320.dp && search.right - search.left >= 48.dp)
+        val dock = compose.onNodeWithTag("root-bottom-dock").getUnclippedBoundsInRoot()
+        val heading = compose.onNodeWithText("浏览版块").assertIsDisplayed().getUnclippedBoundsInRoot()
+        compose.runOnUiThread {
+            saveNativeScreenshot(compose.activity, "discover-320-dark-2x.png")
+            val frame = compose.activity.window.decorView.drawToBitmap()
+            val hasLightText = (heading.top.value.toInt() until heading.bottom.value.toInt()).any { y ->
+                (heading.left.value.toInt() until heading.right.value.toInt()).any { x ->
+                    Color.red(frame.getPixel(x, y)) > 190
+                }
+            }
+            assertTrue("Dark theme heading must have visible foreground pixels", hasLightText)
+        }
+        compose.onNodeWithTag("discover-list").performScrollToIndex(3)
+        compose.waitForIdle()
+        val login = compose.onNodeWithText("登录 NGA").assertIsDisplayed().getUnclippedBoundsInRoot()
+        val retry = compose.onNodeWithText("重试").assertIsDisplayed().getUnclippedBoundsInRoot()
+        assertTrue(login.right <= retry.left && retry.right <= 320.dp)
+        compose.runOnUiThread { saveNativeScreenshot(compose.activity, "discover-320-dark-2x-retry.png") }
+        assertTrue("Login and retry must clear the dock on the last page",
+            maxOf(login.bottom, retry.bottom) <= dock.top)
     }
 
     private fun render(width: Float, height: Float, filename: String,

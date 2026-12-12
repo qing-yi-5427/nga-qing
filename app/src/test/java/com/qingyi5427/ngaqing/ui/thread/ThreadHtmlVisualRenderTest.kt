@@ -66,7 +66,17 @@ class ThreadHtmlVisualRenderTest {
             }
         }
         compose.onNodeWithText(FIRST_TITLE).assertIsDisplayed()
-        compose.onNodeWithContentDescription("搜索本版").assertIsDisplayed()
+        val search = compose.onNodeWithContentDescription("搜索本版").assertIsDisplayed()
+            .getUnclippedBoundsInRoot()
+        check(search.bottom - search.top >= 48.dp)
+        val title = compose.onNodeWithText(FIRST_TITLE, useUnmergedTree = true).getUnclippedBoundsInRoot()
+        val author = compose.onNodeWithText("晚风过境", useUnmergedTree = true).getUnclippedBoundsInRoot()
+        check(title.bottom <= author.top && title.left == search.left)
+        val controls = listOf("新回复", "新帖", "精华").map {
+            compose.onNodeWithText(it).getUnclippedBoundsInRoot()
+        } + compose.onNodeWithContentDescription("排序选项").getUnclippedBoundsInRoot()
+        check(controls.all { it.right - it.left >= 48.dp && it.bottom - it.top >= 48.dp })
+        check(controls.zipWithNext().all { (left, right) -> left.right <= right.left })
         compose.onNodeWithContentDescription("发主题").assertIsDisplayed()
         val dock = compose.onNodeWithTag("root-bottom-dock").getUnclippedBoundsInRoot()
         check(dock.top > 650.dp && dock.bottom <= 854.dp) { "Phone dock must sit at the bottom: $dock" }

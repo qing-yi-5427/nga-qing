@@ -9,6 +9,10 @@ import com.qingyi5427.ngaqing.data.remote.LoginHelper
 import com.qingyi5427.ngaqing.data.repository.NgaRepository
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.stateIn
@@ -65,19 +69,45 @@ class SettingsViewModel @Inject constructor(
 
     suspend fun clearGroup(uid: String, kind: String) = repo.clearGroup(uid, kind)
 
-    fun switchAccount(uid: String) {
-        viewModelScope.launch { loginHelper.switchAccount(uid) }
-    }
+    private val _accountBusy = MutableStateFlow(false)
+    val accountBusy = _accountBusy.asStateFlow()
+    private val _accountIssue = MutableStateFlow<String?>(null)
+    val accountIssue = _accountIssue.asStateFlow()
 
-    fun removeAccount(uid: String) {
-        viewModelScope.launch { loginHelper.removeAccount(uid) }
-    }
+    fun dismissAccountIssue() { _accountIssue.value = null }
 
-    fun setNgaDomain(host: String) {
+    // DataStore can already have committed when the system WebView fails.
+    // Never replay a removal or expose exception text containing account details.
+    private fun accountAction(action: suspend () -> Unit) {
+        if (_accountBusy.value) return
+        _accountBusy.value = true
+        _accountIssue.value = null
         viewModelScope.launch {
-            prefs.setNgaDomain(host)
-            loginHelper.syncAuthCookies()
+            try {
+                action()
+            } catch (_: TimeoutCancellationException) {
+                _accountIssue.value = "等待网页登录状态同步超时，请先核对当前账号和访问域名。"
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                _accountIssue.value = "无法确认操作结果，请先核对当前账号和访问域名。"
+            } finally {
+                _accountBusy.value = false
+            }
         }
+    }
+
+    fun switchAccount(uid: String) = accountAction {
+        check(loginHelper.switchAccount(uid))
+    }
+
+    fun removeAccount(uid: String) = accountAction {
+        loginHelper.removeAccount(uid)
+    }
+
+    fun setNgaDomain(host: String) = accountAction {
+        prefs.setNgaDomain(host)
+        loginHelper.syncAuthCookies()
     }
 
     fun setBlacklistUsers(set: Set<String>) {
@@ -113,7 +143,7 @@ class SettingsViewModel @Inject constructor(
         }
     }
 
-    fun logout() {
-        viewModelScope.launch { loginHelper.clearAuth() }
+    fun logout() = accountAction {
+        loginHelper.clearAuth()
     }
 }

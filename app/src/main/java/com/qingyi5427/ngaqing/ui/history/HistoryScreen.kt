@@ -11,7 +11,6 @@ import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.navigationBarsPadding
@@ -20,6 +19,7 @@ import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.DeleteSweep
@@ -29,7 +29,6 @@ import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -40,20 +39,18 @@ import androidx.compose.material3.SwipeToDismissBoxValue
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberSwipeToDismissBoxState
-import androidx.compose.foundation.text.KeyboardActions
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalConfiguration
-import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.platform.LocalSoftwareKeyboardController
-import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -61,10 +58,12 @@ import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavHostController
 import com.qingyi5427.ngaqing.data.local.HistoryEntity
+import java.util.Calendar
 import com.qingyi5427.ngaqing.ui.Routes
 import com.qingyi5427.ngaqing.ui.chrome.AppTopBar
 import com.qingyi5427.ngaqing.ui.design.NgaStatePanel
 import com.qingyi5427.ngaqing.ui.gesture.SwipeBackContainer
+import com.qingyi5427.ngaqing.ui.search.LocalFilterField
 import com.qingyi5427.ngaqing.ui.util.formatRelative
 import com.qingyi5427.ngaqing.ui.util.formatAuthorName
 
@@ -73,13 +72,21 @@ import com.qingyi5427.ngaqing.ui.util.formatAuthorName
 fun HistoryScreen(nav: NavHostController, viewModel: HistoryViewModel = hiltViewModel()) {
     val history by viewModel.history.collectAsStateWithLifecycle()
     var confirmClear by remember { mutableStateOf(false) }
-    var query by remember { mutableStateOf("") }
-    var searchOpen by remember { mutableStateOf(false) }
+    var pendingRemoval by remember { mutableStateOf<HistoryEntity?>(null) }
+    var query by rememberSaveable { mutableStateOf("") }
+    var searchOpen by rememberSaveable { mutableStateOf(false) }
     var sortMenu by remember { mutableStateOf(false) }
-    var selectedSort by remember { mutableStateOf(HistorySort.RECENT) }
-    val keyboardController = LocalSoftwareKeyboardController.current
-    val compactHeight = LocalConfiguration.current.screenHeightDp < 480 ||
-        WindowInsets.ime.getBottom(LocalDensity.current) > 0
+    var selectedSort by rememberSaveable { mutableStateOf(HistorySort.RECENT) }
+    LaunchedEffect(viewModel) {
+        viewModel.setQuery(query)
+        viewModel.setSort(selectedSort)
+    }
+    val listState = rememberLazyListState()
+    fun changeQuery(text: String) {
+        query = text
+        viewModel.setQuery(text)
+        listState.requestScrollToItem(0)
+    }
 
     SwipeBackContainer(onBack = { nav.popBackStack() }) {
         Column(
@@ -101,7 +108,7 @@ fun HistoryScreen(nav: NavHostController, viewModel: HistoryViewModel = hiltView
                             tint = if (query.isNotBlank()) MaterialTheme.colorScheme.primary
                             else MaterialTheme.colorScheme.onSurface)
                     }
-                    if (history.isNotEmpty()) {
+                    if (history.isNotEmpty() && query.isBlank()) {
                         IconButton(onClick = { confirmClear = true }) {
                             Icon(Icons.Filled.DeleteSweep, contentDescription = "清空历史")
                         }
@@ -116,9 +123,12 @@ fun HistoryScreen(nav: NavHostController, viewModel: HistoryViewModel = hiltView
                                 HistorySort.TITLE to "按标题",
                                 HistorySort.AUTHOR to "按作者"
                             ).forEach { (sort, label) ->
-                                DropdownMenuItem(text = { Text(label) }, onClick = {
+                                DropdownMenuItem(text = { Text(label, color = if (selectedSort == sort)
+                                    MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface) },
+                                    modifier = Modifier.semantics { selected = selectedSort == sort }, onClick = {
                                     selectedSort = sort
                                     viewModel.setSort(sort)
+                                    listState.requestScrollToItem(0)
                                     sortMenu = false
                                 })
                             }
@@ -126,19 +136,13 @@ fun HistoryScreen(nav: NavHostController, viewModel: HistoryViewModel = hiltView
                     }
                 }
             )
-            if (!compactHeight) {
-                Column(Modifier.fillMaxWidth().padding(start = 20.dp, end = 20.dp, top = 12.dp, bottom = 4.dp)) {
-                    Text("阅读轨迹", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
-                }
-            }
             if (query.isNotBlank()) {
-                TextButton(onClick = { query = ""; viewModel.setQuery("") },
+                TextButton(onClick = { changeQuery("") },
                     modifier = Modifier.heightIn(min = 48.dp).padding(horizontal = 12.dp)) {
                     Text("清除搜索：$query", maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
             }
-            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant,
-                modifier = Modifier.padding(top = 4.dp))
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
             if (history.isEmpty()) {
                 NgaStatePanel(
                     title = if (query.isNotBlank()) "没有匹配的记录" else "还没有浏览记录",
@@ -146,12 +150,11 @@ fun HistoryScreen(nav: NavHostController, viewModel: HistoryViewModel = hiltView
                     else "打开帖子后会自动记录，并在下次继续上次阅读位置。"
                 )
             } else {
-                LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(vertical = 4.dp)) {
-                    val groups = if (selectedSort == HistorySort.RECENT) {
-                        history.groupBy { historyGroup(it.lastVisited) }
-                    } else {
-                        linkedMapOf("全部记录" to history)
-                    }
+                val groups = remember(history, selectedSort) {
+                    if (selectedSort == HistorySort.RECENT) groupHistory(history)
+                    else linkedMapOf("全部记录" to history)
+                }
+                LazyColumn(Modifier.fillMaxSize(), state = listState, contentPadding = PaddingValues(vertical = 4.dp)) {
                     groups.forEach { (label, groupItems) ->
                         item(key = "header:$label", contentType = "history-header") {
                             Text(
@@ -167,16 +170,16 @@ fun HistoryScreen(nav: NavHostController, viewModel: HistoryViewModel = hiltView
                         val dismiss = rememberSwipeToDismissBoxState(
                             confirmValueChange = { value ->
                                 if (value == SwipeToDismissBoxValue.EndToStart) {
-                                    viewModel.remove(item.tid)
-                                    true
-                                } else false
+                                    pendingRemoval = item
+                                }
+                                false
                             }
                         )
                         SwipeToDismissBox(
                             state = dismiss,
                             enableDismissFromStartToEnd = false,
                             backgroundContent = {
-                                Box(
+                                if (dismiss.targetValue == SwipeToDismissBoxValue.EndToStart) Box(
                                     Modifier.fillMaxSize()
                                         .background(MaterialTheme.colorScheme.errorContainer)
                                         .padding(end = 22.dp),
@@ -189,7 +192,7 @@ fun HistoryScreen(nav: NavHostController, viewModel: HistoryViewModel = hiltView
                             HistoryRow(
                                 item,
                                 onClick = { nav.navigate(Routes.postRoute(item.tid)) },
-                                onDelete = { viewModel.remove(item.tid) }
+                                onDelete = { pendingRemoval = item }
                             )
                         }
                         HorizontalDivider(
@@ -209,28 +212,40 @@ fun HistoryScreen(nav: NavHostController, viewModel: HistoryViewModel = hiltView
             shape = RoundedCornerShape(12.dp),
             title = { Text("搜索浏览历史") },
             text = {
-                OutlinedTextField(
+                LocalFilterField(
                     value = query,
-                    onValueChange = { query = it; viewModel.setQuery(it) },
-                    placeholder = { Text("输入标题或作者") },
-                    singleLine = true,
-                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
-                    keyboardActions = KeyboardActions(onDone = {
-                        searchOpen = false
-                        keyboardController?.hide()
-                    }),
-                    modifier = Modifier.fillMaxWidth()
+                    onValueChange = ::changeQuery,
+                    onDone = { searchOpen = false }
                 )
             },
             confirmButton = { TextButton(onClick = { searchOpen = false }) { Text("完成") } },
             dismissButton = { TextButton(onClick = {
-                query = ""
-                viewModel.setQuery("")
+                changeQuery("")
                 searchOpen = false
             }) { Text("清除") } }
         )
     }
 
+    pendingRemoval?.let { item ->
+        AlertDialog(
+            onDismissRequest = { pendingRemoval = null },
+            shape = RoundedCornerShape(12.dp),
+            title = { Text("删除这条浏览记录？") },
+            text = {
+                Column {
+                    Text(item.title.ifBlank { "（无标题）" }, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    Text("将一并清除阅读位置和已读标记，收藏会保留。")
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    pendingRemoval = null
+                    viewModel.remove(item.tid)
+                }) { Text("删除", color = MaterialTheme.colorScheme.error) }
+            },
+            dismissButton = { TextButton(onClick = { pendingRemoval = null }) { Text("取消") } }
+        )
+    }
     if (confirmClear) {
         AlertDialog(
             onDismissRequest = { confirmClear = false },
@@ -248,22 +263,33 @@ fun HistoryScreen(nav: NavHostController, viewModel: HistoryViewModel = hiltView
     }
 }
 
-private fun historyGroup(timestamp: Long): String {
-    val now = java.util.Calendar.getInstance()
-    val date = java.util.Calendar.getInstance().apply { timeInMillis = timestamp }
-    val dayDiff = ((now.timeInMillis - date.timeInMillis) / 86_400_000L).toInt()
-    return when {
-        now.get(java.util.Calendar.YEAR) == date.get(java.util.Calendar.YEAR) &&
-            now.get(java.util.Calendar.DAY_OF_YEAR) == date.get(java.util.Calendar.DAY_OF_YEAR) -> "今天"
-        dayDiff <= 1 -> "昨天"
-        now.get(java.util.Calendar.YEAR) == date.get(java.util.Calendar.YEAR) ->
-            "${date.get(java.util.Calendar.MONTH) + 1}月"
-        else -> "${date.get(java.util.Calendar.YEAR)}年${date.get(java.util.Calendar.MONTH) + 1}月"
+internal fun groupHistory(rows: List<HistoryEntity>, now: Calendar = Calendar.getInstance()): Map<String, List<HistoryEntity>> {
+    val date = now.clone() as Calendar
+    val year = date.get(Calendar.YEAR)
+    date.set(Calendar.HOUR_OF_DAY, 0)
+    date.set(Calendar.MINUTE, 0)
+    date.set(Calendar.SECOND, 0)
+    date.set(Calendar.MILLISECOND, 0)
+    val today = date.timeInMillis
+    date.add(Calendar.DAY_OF_MONTH, -1)
+    val yesterday = date.timeInMillis
+    return rows.groupBy { row ->
+        when {
+            row.lastVisited >= today -> "今天"
+            row.lastVisited >= yesterday -> "昨天"
+            else -> {
+                date.timeInMillis = row.lastVisited
+                val visitYear = date.get(Calendar.YEAR)
+                val month = date.get(Calendar.MONTH) + 1
+                if (year == visitYear) "${month}月" else "${visitYear}年${month}月"
+            }
+        }
     }
 }
 
 @Composable
 private fun HistoryRow(item: HistoryEntity, onClick: () -> Unit, onDelete: () -> Unit) {
+    val title = item.title.ifBlank { "（无标题）" }
     Row(
         Modifier.fillMaxWidth()
             .background(MaterialTheme.colorScheme.surface)
@@ -276,7 +302,7 @@ private fun HistoryRow(item: HistoryEntity, onClick: () -> Unit, onDelete: () ->
                 .padding(start = 20.dp, end = 8.dp, top = 16.dp, bottom = 16.dp)
         ) {
             Text(
-                item.title,
+                title,
                 style = MaterialTheme.typography.titleMedium,
                 fontWeight = FontWeight.Medium,
                 maxLines = 2,
@@ -284,9 +310,9 @@ private fun HistoryRow(item: HistoryEntity, onClick: () -> Unit, onDelete: () ->
             )
             Text(
                 buildList {
-                    if (item.author.isNotBlank()) add(formatAuthorName(item.author))
-                    add(formatRelative(item.lastVisited))
                     if (item.lastFloor > 0) add("读到 ${item.lastFloor} 楼")
+                    add(formatRelative(item.lastVisited))
+                    if (item.author.isNotBlank()) add(formatAuthorName(item.author))
                 }.joinToString(" · "),
                 style = MaterialTheme.typography.labelMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -296,7 +322,7 @@ private fun HistoryRow(item: HistoryEntity, onClick: () -> Unit, onDelete: () ->
             )
         }
         IconButton(onClick = onDelete, modifier = Modifier.padding(end = 8.dp)) {
-            Icon(Icons.Filled.DeleteOutline, contentDescription = "删除浏览记录 ${item.title}")
+            Icon(Icons.Filled.DeleteOutline, contentDescription = "删除浏览记录 $title")
         }
     }
 }

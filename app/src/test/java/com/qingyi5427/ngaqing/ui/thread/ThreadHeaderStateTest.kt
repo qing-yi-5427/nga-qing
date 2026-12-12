@@ -63,6 +63,14 @@ class ThreadHeaderStateTest {
         assertEquals(0f, consumeHeaderScroll(40f, 0, 0.5f).consumedY)
     }
 
+    @Test fun headerDragKeepsAStableFullViewportOnlyWhenRowsBelowTheAnchorCanFillIt() {
+        assertEquals(true, canTranslateThreadList(30, 0, 600, 48))
+        assertEquals(false, canTranslateThreadList(30, 17, 600, 48))
+        assertEquals(false, canTranslateThreadList(11, 0, 480, 48))
+        assertEquals(false, canTranslateThreadList(0, 12, 320, 48))
+        assertEquals(true, canTranslateThreadList(30, 16, 600, 48))
+    }
+
     @Test fun legacyHiddenFlagMigratesToFullTravel() = runTest {
         val restored = ThreadListViewModel(repo(), SavedStateHandle(mapOf("fid" to "1", "thread_header_visible" to false)))
         runCurrent()
@@ -70,8 +78,9 @@ class ThreadHeaderStateTest {
     }
 
     private fun repo(): NgaRepository = mockk<NgaRepository>().also { repo ->
-        every { repo.history() } returns flowOf(emptyList())
+        every { repo.visitedTids() } returns flowOf(emptySet())
         coEvery { repo.captureSession() } returns RequestPreferences("u", "c", "nga.178.com", 1)
+        coEvery { repo.isSessionCurrent(RequestPreferences("u", "c", "nga.178.com", 1)) } returns true
         coEvery { repo.isFavoriteBoard(any(), null, any()) } returns false
         coEvery { repo.getThreads(any(), null, any(), null, false, false) } returns ThreadPage()
     }

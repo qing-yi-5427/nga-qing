@@ -17,6 +17,17 @@ class ReadingPositionTest {
         assertEquals(ReadingPosition(page = 4, floor = 91), restoreReadingPosition(91, 1, 20))
     }
 
+    @Test fun refreshingALongFloorKeepsItsExactOffsetOnlyWhileTheStablePostSurvives() {
+        val opening = Post("tid", "main", "作者", "42", "题目", 1L, 0, "正文")
+        val anchor = opening.copy(pid = "quote", lou = 31)
+        val previous = listOf(opening, anchor)
+        assertEquals(true, refreshKeepsAnchor(previous, listOf(opening.copy(content = "新正文")), 0))
+        assertEquals(true, refreshKeepsAnchor(previous, listOf(anchor.copy(lou = 30)), 31))
+        assertEquals(false, refreshKeepsAnchor(previous, listOf(anchor.copy(pid = "other")), 31))
+        assertEquals(false, refreshKeepsAnchor(previous, emptyList(), 31))
+        assertEquals(false, refreshKeepsAnchor(previous, previous, 42))
+    }
+
     @Test fun offlineBannerDoesNotAdvanceDisplayedPageAcrossFloorBoundary() {
         val posts = listOf(
             Post("1", "10", "作者", "2", "标题", 1L, 29, "正文"),

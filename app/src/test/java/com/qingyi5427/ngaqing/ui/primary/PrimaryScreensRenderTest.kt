@@ -23,6 +23,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasText
@@ -48,6 +49,7 @@ import com.qingyi5427.ngaqing.data.model.Board
 import com.qingyi5427.ngaqing.data.model.Post
 import com.qingyi5427.ngaqing.data.model.ThreadItem
 import com.qingyi5427.ngaqing.data.local.ReadingDockMode
+import com.qingyi5427.ngaqing.data.local.RequestPreferences
 import com.qingyi5427.ngaqing.ui.ReadingPane
 import com.qingyi5427.ngaqing.ui.PostRouteContent
 import com.qingyi5427.ngaqing.ui.resolvePostRouteLayout
@@ -70,6 +72,7 @@ import com.qingyi5427.ngaqing.ui.thread.ThreadSort
 import com.qingyi5427.ngaqing.ui.thread.ThreadUiState
 import io.mockk.every
 import io.mockk.mockk
+import io.mockk.verify
 import kotlinx.coroutines.flow.MutableStateFlow
 import org.junit.Rule
 import org.junit.Test
@@ -186,7 +189,7 @@ class PrimaryScreensRenderTest {
         check(replyAction.left > selectedTitle.right && replyAction.right <= 986.dp)
         compose.onNodeWithTag("root-navigation-group").assertDoesNotExist()
         check(readingText.right - readingText.left > 400.dp) { "Reader should gain width without a permanent third rail" }
-        compose.onNodeWithText("探索交流 / 正在阅读").assertIsDisplayed()
+        compose.onNodeWithTag("reader-toolbar-title").assertIsDisplayed().assertTextEquals("探索交流")
         compose.onNodeWithText("专注阅读").assertIsDisplayed()
         compose.runOnUiThread {
             saveNativeScreenshot(compose.activity, "v8-posts-html-innerL-986x698.png")
@@ -197,7 +200,7 @@ class PrimaryScreensRenderTest {
         compose.onNodeWithText("恢复双栏").performClick()
         compose.onNodeWithText("专注阅读").assertIsDisplayed()
         compose.onNode(isSelected() and hasText(subject)).assertIsDisplayed()
-        compose.onNodeWithText("探索交流 / 正在阅读").assertIsDisplayed()
+        compose.onNodeWithTag("reader-toolbar-title").assertIsDisplayed().assertTextEquals("探索交流")
     }
 
     @Test fun threadListShowsRowsAndErrorAtNarrowWidth() {
@@ -228,7 +231,8 @@ class PrimaryScreensRenderTest {
         every { vm.stid } returns null
         every { vm.name } returns "寂寞的车"
         every { root.blacklistUsers } returns MutableStateFlow(emptySet())
-        every { root.blacklistKeywords } returns MutableStateFlow(emptySet())
+        val blocked = MutableStateFlow(emptySet<String>())
+        every { root.blacklistKeywords } returns blocked
         render { nav -> ThreadListScreen(nav, vm, root, selectedTid = "101") }
         compose.runOnUiThread {
             saveNativeScreenshot(compose.activity, "primary-thread-320-light-normal.png")
@@ -241,8 +245,27 @@ class PrimaryScreensRenderTest {
             "Native text width was ${threadTitle.right - threadTitle.left}"
         }
         compose.onNodeWithContentDescription("搜索本版").assertIsDisplayed()
+        compose.runOnUiThread {
+            val current = state.value as ThreadUiState.Success
+            state.value = current.copy(threads = current.threads.take(1), totalPages = 2)
+            blocked.value = setOf("换行")
+        }
+        compose.onNodeWithText("已隐藏本页全部主题").assertIsDisplayed()
+        compose.onNodeWithText("加载下一页").performScrollTo().assertIsDisplayed().performClick()
+        verify(exactly = 1) { vm.retryMore() }
+        compose.runOnUiThread { blocked.value = emptySet() }
+        compose.onNodeWithText("加载下一页（1/2）").performScrollTo().assertIsDisplayed()
         compose.runOnUiThread { state.value = ThreadUiState.Error("", "连接失败") }
         compose.onNodeWithText("连接失败").assertIsDisplayed()
+        val session = MutableStateFlow<RequestPreferences?>(RequestPreferences("", "", "bbs.nga.cn"))
+        every { root.authSession } returns session
+        compose.runOnUiThread { state.value = ThreadUiState.Error("", "HTTP 403 Forbidden") }
+        compose.onNodeWithText("登录 NGA").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("重试").performScrollTo().assertIsDisplayed().performClick()
+        verify(exactly = 1) { vm.loadInitial() }
+        compose.runOnUiThread { session.value = session.value?.copy(uid = "2", cid = "cid") }
+        compose.onAllNodesWithText("登录 NGA").assertCountEquals(0)
+        compose.onNodeWithText("重试").performScrollTo().assertIsDisplayed()
     }
 
     @Test
@@ -329,6 +352,10 @@ class PrimaryScreensRenderTest {
         val ownerFloor = compose.onNodeWithText("#0").assertIsDisplayed().getUnclippedBoundsInRoot()
         val ownerMenu = compose.onNodeWithContentDescription("0楼操作").assertIsDisplayed().getUnclippedBoundsInRoot()
         check(ownerBadge.right <= ownerFloor.left && ownerFloor.right <= ownerMenu.left)
+        val time = compose.onNodeWithTag("post-date-0").assertIsDisplayed().getUnclippedBoundsInRoot()
+        check(time.top >= ownerFloor.bottom && time.bottom - time.top <= 36.dp) {
+            "A double-size timestamp must fit on its own line below the author: $time"
+        }
         compose.onNodeWithTag("post-reading-list").performScrollToIndex(1)
         compose.onNodeWithText("#370320").assertIsDisplayed()
         compose.onNodeWithContentDescription("更多").performClick()
@@ -401,11 +428,11 @@ class PrimaryScreensRenderTest {
         val replyAction = compose.onNodeWithText("写回复").assertIsDisplayed().getUnclippedBoundsInRoot()
         check(authorAction.right - authorAction.left >= 48.dp)
         check(jumpAction.right - jumpAction.left >= 48.dp)
-        // Four HTML actions form a deliberate 2×2 grid at 320dp; the old one-row
-        // left-to-right assertion no longer describes the visible controls.
-        check(authorAction.top >= jumpAction.bottom) { "Second action row must not overlap the first" }
-        check(replyAction.top >= authorAction.top && replyAction.right <= 304.dp) {
-            "Reply action must remain in the safe reader width"
+        val dock = compose.onNodeWithTag("post-quick-actions").getUnclippedBoundsInRoot()
+        check(dock.bottom - dock.top <= 60.dp) { "Normal text should leave room for the next floor" }
+        check(jumpAction.top == authorAction.top && jumpAction.right <= authorAction.left)
+        check(replyAction.left >= authorAction.right && replyAction.right <= 304.dp) {
+            "Reply action must remain on the same row inside the safe reader width"
         }
         compose.onNodeWithContentDescription("更多").performClick()
         compose.onNodeWithText("翻页").performClick()
@@ -422,6 +449,10 @@ class PrimaryScreensRenderTest {
         }
         compose.onNodeWithTag("post-reading-list").performScrollToIndex(1)
         compose.onNodeWithText(reply.content).assertIsDisplayed()
+        val actions = compose.onNodeWithTag("post-reply-actions").assertIsDisplayed().getUnclippedBoundsInRoot()
+        check(actions.bottom - actions.top >= 48.dp)
+        compose.onNodeWithContentDescription("回复第 1 楼").assertIsDisplayed()
+        compose.onNodeWithContentDescription("引用第 1 楼").assertIsDisplayed()
         compose.runOnUiThread {
             saveNativeScreenshot(compose.activity, "primary-post-320-light-reply.png")
         }

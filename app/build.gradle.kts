@@ -21,6 +21,9 @@ android {
         targetSdk = 35
         versionCode = 16
         versionName = "1.3.1-rc5"
+        // The app is Chinese. Keep its default resources plus Chinese variants
+        // and English for system-provided Compose controls.
+        resourceConfigurations += listOf("zh", "zh-rCN", "zh-rTW", "zh-rHK", "en", "en-rGB")
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         buildConfigField("String", "UI_VARIANT", "\"classic\"")
         ndk {
@@ -65,6 +68,8 @@ android {
     packaging {
         resources {
             excludes += "/META-INF/{AL2.0,LGPL2.1}"
+            // Drop build metadata only. Retain service descriptors and bundled notices.
+            excludes += setOf("/META-INF/androidx.*.version", "/kotlin-tooling-metadata.json")
         }
     }
 }
@@ -93,18 +98,15 @@ dependencies {
     androidTestImplementation("androidx.compose.ui:ui-test-junit4")
     implementation("androidx.compose.ui:ui")
     implementation("androidx.compose.ui:ui-graphics")
-    implementation("androidx.compose.ui:ui-tooling-preview")
     implementation("androidx.compose.material3:material3")
     implementation("androidx.compose.material:material-icons-extended")
-    // Source-backed blur for floating native Compose controls on Android 12+.
-    implementation("dev.chrisbanes.haze:haze:1.0.2")
     implementation("androidx.navigation:navigation-compose:$navVersion")
     implementation("androidx.window:window:1.4.0")
     implementation("androidx.room:room-runtime:$roomVersion")
     implementation("androidx.room:room-ktx:$roomVersion")
     kapt("androidx.room:room-compiler:$roomVersion")
     implementation("com.squareup.retrofit2:retrofit:$retrofitVersion")
-    implementation("com.squareup.retrofit2:converter-scalars:$retrofitVersion")
+    testImplementation("com.squareup.retrofit2:converter-scalars:$retrofitVersion")
     implementation("com.squareup.okhttp3:okhttp:$okhttpVersion")
     implementation("com.squareup.okhttp3:logging-interceptor:$okhttpVersion")
     implementation("io.coil-kt:coil-compose:$coilVersion")
@@ -113,8 +115,6 @@ dependencies {
     kapt("com.google.dagger:hilt-compiler:$hiltVersion")
     implementation("androidx.hilt:hilt-navigation-compose:$hiltNavVersion")
     implementation("androidx.datastore:datastore-preferences:1.1.1")
-    implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.7.3")
-    implementation("androidx.webkit:webkit:1.11.0")
     implementation("androidx.profileinstaller:profileinstaller:1.4.1")
     baselineProfile(project(":benchmark"))
 

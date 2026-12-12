@@ -17,6 +17,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -55,7 +56,9 @@ fun NgaStatePanel(
     description: String? = null,
     actionLabel: String? = null,
     onAction: (() -> Unit)? = null,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    secondaryLabel: String? = null,
+    onSecondary: (() -> Unit)? = null
 ) {
     Box(
         modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(NgaDimensions.pagePadding),
@@ -79,6 +82,11 @@ fun NgaStatePanel(
                 if (actionLabel != null && onAction != null) {
                     Button(onClick = onAction, modifier = Modifier.heightIn(min = NgaDimensions.minimumTouch)) {
                         Text(actionLabel)
+                    }
+                }
+                if (secondaryLabel != null && onSecondary != null) {
+                    TextButton(onClick = onSecondary, modifier = Modifier.heightIn(min = NgaDimensions.minimumTouch)) {
+                        Text(secondaryLabel)
                     }
                 }
             }

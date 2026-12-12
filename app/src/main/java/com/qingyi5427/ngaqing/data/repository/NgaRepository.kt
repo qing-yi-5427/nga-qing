@@ -37,6 +37,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.CancellationException
@@ -120,8 +121,9 @@ internal fun buildBoardGroup(
     groupName: String,
     boards: List<Board>
 ): BoardGroup {
+    val normalizedGroup = normalizeBoardName(groupName)
     val parent = boards.firstOrNull {
-        normalizeBoardName(it.name) == normalizeBoardName(groupName)
+        normalizeBoardName(it.name) == normalizedGroup
     }
     return BoardGroup(
         categoryName = categoryName,
@@ -143,12 +145,18 @@ private fun normalizeBoardName(name: String): String =
 @Singleton
 @OptIn(ExperimentalCoroutinesApi::class)
 class NgaRepository @Inject constructor(
-    private val api: NgaApi,
+    private val network: dagger.Lazy<NgaApi>,
     private val prefs: UserPreferences,
     private val db: AppDatabase,
     @ApplicationContext private val context: Context,
     private val signedFavorites: SignedFavoriteApi = SignedFavoriteApi(prefs)
 ) {
+    internal constructor(
+        api: NgaApi, prefs: UserPreferences, db: AppDatabase, context: Context,
+        signedFavorites: SignedFavoriteApi = SignedFavoriteApi(prefs)
+    ) : this(dagger.Lazy { api }, prefs, db, context, signedFavorites)
+
+    private val api: NgaApi get() = network.get()
 
     /** 缓存持久化不阻塞网络结果交付；同一把锁保证“清空缓存”不会和后台写入交错。 */
     private val cacheScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -178,28 +186,54 @@ class NgaRepository @Inject constructor(
 
     // ---------- Board tree (app_api home category) ----------
 
+    // Reuse decoding, never the lookup: Room or the server must still supply the
+    // exact bytes. One slot per decoder also coalesces simultaneous equal payloads.
+    private class LastDecoded<T>(private val parse: (String) -> T) {
+        private class Entry<T>(val uid: String, val revision: Long, val generation: Long,
+            val raw: String, val value: T)
+        private var last: Entry<T>? = null
+        private val lock = Mutex()
+
+        suspend fun decode(session: RequestPreferences, generation: Long, raw: String): T =
+            withContext(Dispatchers.Default) {
+                lock.withLock {
+                    val entry = last
+                    if (entry != null && entry.uid == session.uid && entry.revision == session.revision &&
+                        entry.generation == generation && entry.raw == raw) {
+                        entry.value
+                    } else {
+                        parse(raw).also { last = Entry(session.uid, session.revision, generation, raw, it) }
+                    }
+                }
+            }
+    }
+
+    private val directoryDecoder = LastDecoded(::parseCategory)
+    private val discussionDecoder = LastDecoded { raw -> parseThreads(raw) }
+
     suspend fun cachedCategory(): List<BoardGroup> {
         val session = captureSession()
+        val generation = cacheGeneration.get()
         val raw = db.responseCacheDao().get(ownerOf(session.uid), "category")?.payload ?: return emptyList()
         return try {
-            parseCategoryOffMain(raw).also { requireCurrent(session) }
+            val groups = directoryDecoder.decode(session, generation, raw)
+            requireCurrent(session)
+            if (generation == cacheGeneration.get()) groups else emptyList()
         } catch (_: ResponseFormatException) { emptyList() }
     }
 
-    suspend fun getCategory(): Result<List<BoardGroup>> = runCatching {
+    // Callers already read cachedCategory first. Keep transport failure distinguishable
+    // from a fresh directory and avoid decoding the same cached tree twice offline.
+    suspend fun fetchCategory(): Result<List<BoardGroup>> = runCatching {
         val session = captureSession()
         val generation = cacheGeneration.get()
-        val cacheKey = "category"
-        val network = runCatching { api.homeCategory(session = session) }
-        val raw = network.getOrElse {
-            if (it is CancellationException) throw it
-            requireCurrent(session)
-            db.responseCacheDao().get(ownerOf(session.uid), cacheKey)?.payload ?: throw it
-        }
+        // Retrofit and the TLS client are lazy. Initialize and parse the endpoint
+        // on a worker even when discovery is the first consumer in a cold process.
+        val raw = withContext(Dispatchers.IO) { api.homeCategory(session = session) }
         requireCurrent(session)
-        val parsed = parseCategoryOffMain(raw)
+        val parsed = directoryDecoder.decode(session, generation, raw)
         requireCurrent(session)
-        if (network.isSuccess && parsed.isNotEmpty()) cacheResponse(session, cacheKey, raw, generation)
+        if (parsed.isNotEmpty()) cacheResponse(session, "category", raw, generation)
         parsed
     }.also { it.exceptionOrNull()?.let { error -> if (error is CancellationException) throw error } }
 
@@ -214,19 +248,16 @@ class NgaRepository @Inject constructor(
             .replaceFirst("http://", "https://")   // 图床同时支持 https，统一使用
             .trimEnd('/')
         val groups = mutableListOf<BoardGroup>()
-        val catKeys = data.keys().asSequence().toList()
-        for (catKey in catKeys) {
+        for (catKey in data.keys()) {
             val cat = data.optJSONObject(catKey) ?: continue
             val categoryName = cat.optString("name", catKey)
             val groupObj = cat.optJSONObject("groups") ?: continue
-            val groupKeys = groupObj.keys().asSequence().toList()
-            for (gKey in groupKeys) {
+            for (gKey in groupObj.keys()) {
                 val g = groupObj.optJSONObject(gKey) ?: continue
                 val groupName = g.optString("name", gKey)
                 val forumsObj = g.optJSONObject("forums") ?: continue
                 val boards = mutableListOf<Board>()
-                val fKeys = forumsObj.keys().asSequence().toList()
-                for (fKey in fKeys) {
+                for (fKey in forumsObj.keys()) {
                     val f = forumsObj.optJSONObject(fKey) ?: continue
                     val stid = f.optString("stid", "").takeIf { it.isNotBlank() }
                     val fid = f.optString("fid", "")
@@ -280,6 +311,24 @@ class NgaRepository @Inject constructor(
 
     // ---------- Thread list (thread.php) ----------
 
+    private fun threadCacheKey(
+        fid: String, stid: String?, page: Int, authorId: String?, recommendedOnly: Boolean, sortByPostDate: Boolean
+    ) = listOf("threads", fid, stid.orEmpty(), page.toString(), authorId.orEmpty(),
+        recommendedOnly.toString(), sortByPostDate.toString()).joinToString(":")
+
+    suspend fun cachedDiscussions(board: Board): ThreadPage? = cachedThreads(
+        captureSession(), threadCacheKey(board.fid, board.stid, 1, null, false, false)
+    )
+
+    private suspend fun cachedThreads(session: RequestPreferences, key: String): ThreadPage? {
+        val generation = cacheGeneration.get()
+        val cached = db.responseCacheDao().get(ownerOf(session.uid), key) ?: return null
+        val parsed = discussionDecoder.decode(session, generation, cached.payload)
+        requireCurrent(session)
+        if (generation != cacheGeneration.get()) return null
+        return parsed.takeIf { it.error == null }?.copy(fromCache = true, cachedAt = cached.updatedAt)
+    }
+
     suspend fun getThreads(
         fid: String,
         stid: String? = null,
@@ -290,15 +339,12 @@ class NgaRepository @Inject constructor(
     ): ThreadPage {
         val session = captureSession()
         val generation = cacheGeneration.get()
-        val cacheKey = listOf(
-            "threads", fid, stid.orEmpty(), page.toString(), authorId.orEmpty(),
-            recommendedOnly.toString(), sortByPostDate.toString()
-        ).joinToString(":")
+        val cacheKey = threadCacheKey(fid, stid, page, authorId, recommendedOnly, sortByPostDate)
         // NGA 偶发返回被截断的 JSON（响应不完整），解析/传输类失败自动重试
         var last: ThreadPage? = null
         for (attempt in 0 until 3) {
             val r = runCatching {
-                parseThreadsOffMain(
+                val raw = withContext(Dispatchers.IO) {
                     api.threadList(
                         fid = fid.takeUnless { stid != null },
                         stid = stid,
@@ -309,7 +355,10 @@ class NgaRepository @Inject constructor(
                         user = 1.takeIf { recommendedOnly },
                         session = session
                     )
-                )
+                }
+                if (page == 1 && authorId == null && !recommendedOnly && !sortByPostDate) {
+                    discussionDecoder.decode(session, generation, raw)
+                } else parseThreadsOffMain(raw)
             }.getOrElse {
                 if (it is CancellationException) throw it
                 ThreadPage(error = it.message ?: "error", raw = "")
@@ -324,13 +373,7 @@ class NgaRepository @Inject constructor(
             if (attempt < 2) delay(600L * (attempt + 1))
         }
         if (!isSessionCurrent(session)) return ThreadPage(error = "账号已切换", raw = "")
-        val cached = db.responseCacheDao().get(ownerOf(session.uid), cacheKey)
-        if (cached != null) {
-            val parsed = parseThreadsOffMain(cached.payload)
-            if (!isSessionCurrent(session)) return ThreadPage(error = "账号已切换", raw = "")
-            if (parsed.error == null) return parsed.copy(fromCache = true, cachedAt = cached.updatedAt)
-        }
-        return last ?: ThreadPage(error = "加载失败", raw = "")
+        return cachedThreads(session, cacheKey) ?: last ?: ThreadPage(error = "加载失败", raw = "")
     }
 
     private fun parseThreads(raw: String, isXml: Boolean = false): ThreadPage {
@@ -519,6 +562,9 @@ class NgaRepository @Inject constructor(
             val serverPageSize = data.optInt("__R__ROWS_PAGE").takeIf { it > 0 }
             val pageSize = serverPageSize ?: fallbackPageSize
             val thread = data.optJSONObject("__T")
+            // Some read responses only specify the board on the enclosing topic.
+            val threadFid = thread?.optString("fid", "").orEmpty()
+            val fallbackFid = threadFid.trim().takeIf { (it.toLongOrNull() ?: 0L) != 0L }.orEmpty()
             val attachPrefix = resolveAttachPrefix(data)
             // 用户字典 __U: uid -> {username, avatar,...}，用于评论作者名 / 引用 @用户名 / 帖子头像
             val uObj = data.optJSONObject("__U")
@@ -554,7 +600,7 @@ class NgaRepository @Inject constructor(
                         signature = rewriteImages(r.optString("signature", ""), attachPrefix),
                         comments = parseComments(r.optJSONObject("comment"), attachPrefix, nameByUid),
                         avatar = avatarByUid[r.optString("authorid", "")] ?: "",
-                        fid = r.optString("fid", "")
+                        fid = r.optString("fid", "").ifBlank { fallbackFid }
                     )
                 )
             }
@@ -564,7 +610,7 @@ class NgaRepository @Inject constructor(
                 subject = stripTags(thread?.optString("subject", "").orEmpty()),
                 author = thread?.optString("author", "").orEmpty(),
                 authorId = thread?.optString("authorid", "").orEmpty(),
-                fid = thread?.optString("fid", "").orEmpty(),
+                fid = threadFid,
                 totalRows = totalRows,
                 raw = if (isXml || serverPageSize == null) root.toString() else clean,
                 users = nameByUid,
@@ -701,12 +747,12 @@ class NgaRepository @Inject constructor(
 
     suspend fun cacheUsage(uid: String): Map<String, Long> {
         val owner = ownerOf(uid)
-        val dao = db.responseCacheDao()
-        return mapOf("主题正文" to dao.count(owner, "posts:%").toLong(),
+        val usage = db.responseCacheDao().usage(owner)
+        return mapOf("主题正文" to usage.posts,
             "浏览历史" to db.historyDao().count(owner).toLong(),
-            "消息提醒" to dao.count(owner, "notification:%").toLong(),
-            "列表与搜索" to (dao.count(owner, "%") - dao.count(owner, "posts:%") - dao.count(owner, "notification:%")).toLong(),
-            "响应数据" to dao.bytes(owner))
+            "消息提醒" to usage.notifications,
+            "列表与搜索" to usage.total - usage.posts - usage.notifications,
+            "响应数据" to usage.bytes)
     }
 
     suspend fun clearGroup(uid: String, kind: String) {
@@ -757,6 +803,8 @@ class NgaRepository @Inject constructor(
             }
             dao.get(owner, key).also { requireCurrent(session) }
         }
+
+    internal fun hasDrafts(uid: String) = db.draftDao().hasDrafts(ownerOf(uid))
 
     internal fun drafts(uid: String): Flow<List<DraftEntity>> = db.draftDao().all(ownerOf(uid))
 
@@ -822,9 +870,18 @@ class NgaRepository @Inject constructor(
         } catch (e: java.io.IOException) {
             if (dao.count(owner, "notification:%") == 0) throw e
         }
-        val items = dao.notifications(owner).mapNotNull { notificationItem(JSONObject(it.payload)) }
+        val rows = dao.notifications(owner)
+        val items = withContext(Dispatchers.Default) {
+            rows.mapNotNull { row ->
+                try {
+                    notificationItem(JSONObject(row.payload))
+                } catch (_: JSONException) {
+                    null // A malformed old record must not hide the rest of the inbox.
+                }
+            }.sortedByDescending { it.createdAt }
+        }
         requireCurrent(session)
-        items.sortedByDescending { it.createdAt }
+        items
     }.also { it.exceptionOrNull()?.let { error -> if (error is CancellationException) throw error } }
 
     suspend fun markNotificationRead(id: String, session: RequestPreferences) {
@@ -907,9 +964,6 @@ class NgaRepository @Inject constructor(
             items.distinctBy { it.tid }
         }
     }.also { it.exceptionOrNull()?.let { error -> if (error is CancellationException) throw error } }
-
-    private suspend fun parseCategoryOffMain(raw: String): List<BoardGroup> =
-        withContext(Dispatchers.Default) { parseCategory(raw) }
 
     private suspend fun parseThreadsOffMain(raw: String): ThreadPage =
         withContext(Dispatchers.Default) { parseThreads(raw) }
@@ -1535,6 +1589,14 @@ class NgaRepository @Inject constructor(
     fun history(): Flow<List<HistoryEntity>> = prefs.uid.flatMapLatest {
         db.historyDao().all(ownerOf(it))
     }
+
+    fun latestHistory(): Flow<List<HistoryEntity>> = prefs.uid.flatMapLatest {
+        db.historyDao().latest(ownerOf(it))
+    }
+
+    fun visitedTids(): Flow<Set<String>> = prefs.uid.flatMapLatest {
+        db.historyDao().visitedTids(ownerOf(it))
+    }.map { it.toHashSet() }.flowOn(Dispatchers.Default)
 
     suspend fun history(tid: String, session: RequestPreferences? = null): HistoryEntity? =
         db.historyDao().get(ownerOf(requireSession(session).uid), tid)

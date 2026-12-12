@@ -6,10 +6,10 @@ import android.util.Base64
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.stringPreferencesKey
-import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.flow.flow
-import kotlinx.coroutines.flow.emitAll
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.withContext
 import java.security.KeyStore
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
@@ -57,21 +57,27 @@ internal class CredentialPreferences(
         stringPreferencesKey(it) to stringPreferencesKey("sealed_$it")
     }
 
-    override val data = flow {
-        val snapshot = store.data.first()
-        if (keys.keys.any(snapshot::contains)) {
-            updateData { it }
-        }
-        emitAll(store.data.map(::open))
+    // All readers still observe the backing store, including changes to the same UID.
+    // Only reuse a decoded immutable snapshot when the complete stored value matches.
+    private var lastOpened: Pair<Preferences, Preferences>? = null
+
+    override val data = store.data.map { stored ->
+        if (keys.keys.any(stored::contains)) updateData { it } else open(stored)
+    }.flowOn(Dispatchers.IO)
+
+    @Synchronized
+    private fun open(stored: Preferences): Preferences {
+        lastOpened?.let { (previous, decoded) -> if (previous == stored) return decoded }
+        val decoded = stored.toMutablePreferences().apply {
+            for ((plain, sealed) in keys) {
+                remove(sealed)?.let { this[plain] = cipher.decrypt(plain.name, it) }
+            }
+        }.toPreferences()
+        lastOpened = stored to decoded
+        return decoded
     }
 
-    private fun open(stored: Preferences): Preferences = stored.toMutablePreferences().apply {
-        for ((plain, sealed) in keys) {
-            remove(sealed)?.let { this[plain] = cipher.decrypt(plain.name, it) }
-        }
-    }.toPreferences()
-
-    override suspend fun updateData(transform: suspend (Preferences) -> Preferences): Preferences {
+    override suspend fun updateData(transform: suspend (Preferences) -> Preferences) = withContext(Dispatchers.IO) {
         val result = store.updateData { stored ->
             val before = open(stored)
             val after = transform(before)
@@ -83,6 +89,6 @@ internal class CredentialPreferences(
                 }
             }.toPreferences()
         }
-        return open(result)
+        open(result)
     }
 }

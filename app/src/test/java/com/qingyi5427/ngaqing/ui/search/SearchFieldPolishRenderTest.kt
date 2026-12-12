@@ -10,10 +10,16 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.assertIsNotFocused
+import androidx.compose.ui.test.assertIsSelected
+import androidx.compose.ui.test.assertHeightIsAtLeast
+import androidx.compose.ui.test.assertTouchWidthIsEqualTo
+import androidx.compose.ui.test.assertTouchHeightIsEqualTo
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performImeAction
 import androidx.compose.ui.test.performTextInput
@@ -38,6 +44,35 @@ import org.robolectric.annotation.GraphicsMode
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 class SearchFieldPolishRenderTest {
     @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
+
+    @Test
+    @Config(sdk = [33], qualifiers = "w320dp-h480dp")
+    fun largeTextScopePickerKeepsTwoIndependentTargetsAndResubmitsWithinScope() {
+        val vm = mockk<SearchViewModel>(relaxed = true)
+        every { vm.uiState } returns MutableStateFlow<SearchUiState>(SearchUiState.Empty)
+        every { vm.boardDirectory } returns MutableStateFlow<BoardDirectoryState>(BoardDirectoryState.Ready(emptyList()))
+        val scopeName = "手机与数码设备讨论版块"
+        compose.setContent {
+            val density = LocalDensity.current
+            CompositionLocalProvider(LocalDensity provides Density(density.density, 1.5f)) {
+                NgaQingTheme(themeMode = "dark") {
+                    Surface(Modifier.fillMaxSize()) {
+                        SearchScreen(rememberNavController(), "11", null, vm, scopeName = scopeName)
+                    }
+                }
+            }
+        }
+        val field = compose.onNodeWithTag("search-field")
+        field.performTextInput("手机")
+        val scope = compose.onNodeWithText(scopeName).assertIsSelected().assertHeightIsAtLeast(48.dp)
+        val all = compose.onNodeWithText("全站").assertHeightIsAtLeast(48.dp)
+        check(scope.getUnclippedBoundsInRoot().right <= all.getUnclippedBoundsInRoot().left)
+        screenshot("search-scope-dark-1p5.png")
+        all.performClick().assertIsSelected()
+        verify(exactly = 1) { vm.search("手机", null, null) }
+        scope.performClick().assertIsSelected()
+        verify(exactly = 1) { vm.search("手机", "11", null) }
+    }
 
     @Test
     @Config(sdk = [33], qualifiers = "w425dp-h623dp")
@@ -67,7 +102,7 @@ class SearchFieldPolishRenderTest {
         }
 
         val shell = compose.onNodeWithTag("search-field-shell").assertIsDisplayed()
-        val field = compose.onNodeWithTag("search-field").assertIsDisplayed()
+        val field = compose.onNodeWithTag("search-field").assertIsDisplayed().assertIsFocused()
         val searchButton = compose.onNodeWithContentDescription("搜索")
         searchButton.assertIsNotEnabled()
         assertFieldGeometry(widthDp)
@@ -78,11 +113,16 @@ class SearchFieldPolishRenderTest {
         screenshot("v8-122-search-$suffix-focused-empty.png")
 
         field.performTextInput("折叠屏")
-        searchButton.assertIsEnabled()
+        searchButton.assertIsEnabled().assertTouchWidthIsEqualTo(48.dp).assertTouchHeightIsEqualTo(48.dp)
+        compose.onNodeWithText("输入关键词，按搜索键查找主题。").assertDoesNotExist()
         assertFieldGeometry(widthDp)
         screenshot("v8-122-search-$suffix-focused-text.png")
         field.performImeAction()
         verify(exactly = 1) { vm.search("折叠屏", null, null) }
+        field.assertIsNotFocused()
+        compose.onNodeWithContentDescription("清除搜索内容").performClick()
+        field.assertIsFocused()
+        searchButton.assertIsNotEnabled()
 
         // Both states use one border and the same safe width. Screenshot review checks pixels.
         val shellBounds = shell.getUnclippedBoundsInRoot()

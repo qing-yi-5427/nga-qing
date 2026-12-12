@@ -93,6 +93,7 @@ import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.BottomSheetDefaults
 import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.material3.SheetValue
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -101,8 +102,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.derivedStateOf
-import androidx.compose.ui.layout.onGloballyPositioned
-import androidx.compose.ui.layout.positionInWindow
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.structuralEqualityPolicy
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -136,6 +136,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.platform.testTag
@@ -146,6 +147,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.text.style.LineBreak
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.toSize
@@ -179,7 +181,6 @@ import com.qingyi5427.ngaqing.ui.util.formatAuthorName
 import com.qingyi5427.ngaqing.ui.util.formatRelative
 import com.qingyi5427.ngaqing.ui.util.stripHtml
 import kotlinx.coroutines.flow.collect
-import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.Job
@@ -232,12 +233,8 @@ private fun PostScreenContent(
     val targetFloor by viewModel.targetFloor.collectAsStateWithLifecycle()
     val totalRows by viewModel.totalRows.collectAsStateWithLifecycle()
     val onlyAuthor by viewModel.onlyAuthor.collectAsStateWithLifecycle()
-    val replyTarget by viewModel.replyTarget.collectAsStateWithLifecycle()
-    val savedDraft by viewModel.draftContent.collectAsStateWithLifecycle()
-    val draftFeedback by viewModel.draftFeedback.collectAsStateWithLifecycle()
     val watching by viewModel.watching.collectAsStateWithLifecycle()
     val ngaDomain by viewModel.ngaDomain.collectAsStateWithLifecycle()
-    val webCookiesReady by viewModel.webCookiesReady.collectAsStateWithLifecycle()
     val scope = rememberCoroutineScope()
 
     val viewerUrl = remember { mutableStateOf<String?>(null) }
@@ -272,7 +269,6 @@ private fun PostScreenContent(
             }
         }
     }
-    var confirmClearReplyDraft by remember(replyOpen, replyTarget) { mutableStateOf(false) }
     var menuOpen by remember { mutableStateOf(false) }
     var dockHasFocus by remember { mutableStateOf(false) }
     var dockPressed by remember { mutableStateOf(false) }
@@ -283,13 +279,16 @@ private fun PostScreenContent(
     var pageText by remember { mutableStateOf("") }
     var pendingFavoriteRemoval by remember { mutableStateOf<Triple<String, String, Boolean>?>(null) }
     var pendingFavoriteCreation by remember { mutableStateOf(false) }
-    val replying by viewModel.replying.collectAsStateWithLifecycle()
     val replyResult by viewModel.replyResult.collectAsStateWithLifecycle()
     val replySucceeded by viewModel.replySucceeded.collectAsStateWithLifecycle()
     val favoriteError by viewModel.favoriteError.collectAsStateWithLifecycle()
     val favoriteFolderUiState by viewModel.favoriteFolderUiState.collectAsStateWithLifecycle()
     val favoriteBusy by viewModel.favoriteBusy.collectAsStateWithLifecycle()
-    val imeVisible = WindowInsets.ime.getBottom(LocalDensity.current) > 0
+    val ime = WindowInsets.ime
+    val density = LocalDensity.current
+    val imeVisible by remember(ime, density) {
+        derivedStateOf(structuralEqualityPolicy()) { ime.getBottom(density) > 0 }
+    }
     val dockBlocked = replyOpen || pagePickerOpen || jumpOpen || menuOpen ||
         openFloorMenuPid != null || favoriteError != null ||
         favoriteFolderUiState !is FavoriteFolderUiState.Closed || dockPressed ||
@@ -297,25 +296,21 @@ private fun PostScreenContent(
     val readingState = if (webFallback.value) null else s as? PostUiState.Success
     val openingPost = readingState?.posts?.firstOrNull()?.takeIf { it.lou == 0 }
     val topicTitle = openingPost?.subject.orEmpty().ifBlank { subject }
-    var openingTitleBottom by remember(viewModel.tid, openingPost?.renderKey()) { mutableStateOf<Float?>(null) }
-    var readingViewportTop by remember(viewModel.tid) { mutableStateOf<Float?>(null) }
+    var openingTitleHeight by remember(viewModel.tid, openingPost?.renderKey()) { mutableIntStateOf(0) }
+    val openingInset = with(density) { openingTopPadding(mediumReading).roundToPx() }
     val openingRow = if (readingState?.fromCache == true) 1 else 0
-    val titleInToolbar by remember(viewModel.tid, openingPost?.renderKey(), openingRow) {
-        derivedStateOf {
-            val bottom = openingTitleBottom
-            val viewportTop = readingViewportTop
-            openingPost == null || listState.firstVisibleItemIndex > openingRow ||
-                (bottom != null && viewportTop != null && bottom <= viewportTop)
+    val titleInToolbar by remember(viewModel.tid, openingPost?.renderKey(), openingRow, openingInset, topicTitle) {
+        derivedStateOf(structuralEqualityPolicy()) {
+            val first = listState.firstVisibleItemIndex
+            openingPost == null || first > openingRow ||
+                (first == openingRow && topicTitle.isNotBlank() && openingTitleHeight > 0 &&
+                    listState.firstVisibleItemScrollOffset >= openingInset + openingTitleHeight)
         }
     }
     // A long opening floor shares the outer list so offscreen blocks stay unmeasured.
-    val openingBodyChunks = remember(readingState) {
-        val state = readingState ?: return@remember emptyList()
-        val opening = state.posts.firstOrNull()?.takeIf { it.lou == 0 } ?: return@remember emptyList()
-        val visible = state.renderData[opening.renderKey()]?.body.orEmpty()
-            .filterNot { it is PostBlock.Text && it.text.isBlank() }
-        if (visible.size < 20) emptyList() else visible.chunked(4)
-    }
+    val openingBodyChunks = openingPost?.let {
+        readingState?.renderData?.get(it.renderKey())?.openingChunks
+    }.orEmpty()
     val extraOpeningRows = (openingBodyChunks.size - 1).coerceAtLeast(0)
     val readingPage by remember(readingState, listState, onlyAuthor, extraOpeningRows) {
         derivedStateOf(structuralEqualityPolicy()) {
@@ -336,10 +331,6 @@ private fun PostScreenContent(
             ReaderDockStage.PEEK -> dockState.idleAfter(4500)
             ReaderDockStage.HIDDEN -> Unit
         }
-    }
-
-    LaunchedEffect(webFallback.value, ngaDomain) {
-        if (webFallback.value) viewModel.prepareWebCookies()
     }
 
     if (favoriteError != null && favoriteFolderUiState is FavoriteFolderUiState.Closed) {
@@ -525,14 +516,17 @@ private fun PostScreenContent(
     }
 
     // 滚到底部附近自动加载下一页（无限滚动）
-    LaunchedEffect(listState) {
+    val canPrefetch = readingState != null && readingState.page < readingState.totalPages &&
+        loadError == null && targetFloor == null && !isRefreshing
+    LaunchedEffect(listState, canPrefetch) {
+        if (!canPrefetch) return@LaunchedEffect
         snapshotFlow {
-            listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1
-        }.distinctUntilChanged().collect { last ->
             val info = listState.layoutInfo
             val total = info.totalItemsCount
-            if (total == 0 || info.visibleItemsInfo.size >= total) return@collect
-            if (last >= total - 4) viewModel.loadMore()
+            total > 0 && info.visibleItemsInfo.size < total &&
+                (info.visibleItemsInfo.lastOrNull()?.index ?: -1) >= total - 4
+        }.collect { nearEnd ->
+            if (nearEnd) viewModel.loadMore()
         }
     }
 
@@ -553,17 +547,15 @@ private fun PostScreenContent(
         if (webFallback.value || targetFloor != null) return@LaunchedEffect
         val current = s as? PostUiState.Success ?: return@LaunchedEffect
         snapshotFlow {
-            visiblePostIndex(listState.firstVisibleItemIndex, current.fromCache, extraOpeningRows) to
-                listState.isScrollInProgress
-        }
-            .distinctUntilChanged()
-            .collect { (index, scrolling) ->
-                // A newly requested target wins over the old idle list anchor.
-                if (!scrolling && viewModel.targetFloor.value == null) {
-                    current.posts.getOrNull(index)
-                        ?.let { viewModel.updateReadFloor(it.lou) }
-                }
+            if (listState.isScrollInProgress) null
+            else visiblePostIndex(listState.firstVisibleItemIndex, current.fromCache, extraOpeningRows)
+        }.collect { index ->
+            // A newly requested target wins over the old idle list anchor.
+            if (index != null && viewModel.targetFloor.value == null) {
+                current.posts.getOrNull(index)
+                    ?.let { viewModel.updateReadFloor(it.lou) }
             }
+        }
     }
 
     SwipeBackContainer(
@@ -583,7 +575,7 @@ private fun PostScreenContent(
         Row(
             Modifier.fillMaxWidth()
                 .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top))
-                .height(if (mediumReading) 62.dp else if (layoutPolicy.compactHeight) 45.dp else 55.dp)
+                .heightIn(min = if (mediumReading) 62.dp else if (layoutPolicy.compactHeight) 48.dp else 56.dp)
                 .background(MaterialTheme.colorScheme.surface)
                 .padding(horizontal = if (mediumReading) 23.dp else 16.dp),
             verticalAlignment = Alignment.CenterVertically
@@ -600,7 +592,8 @@ private fun PostScreenContent(
                 }
             } else {
                 Row(
-                    Modifier.clickable { nav.popBackStack() }.heightIn(min = 48.dp),
+                    Modifier.clickable(role = Role.Button) { nav.popBackStack() }
+                        .heightIn(min = 48.dp).widthIn(min = 48.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
@@ -624,6 +617,7 @@ private fun PostScreenContent(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f).padding(start = 8.dp)
+                    .testTag("reader-toolbar-title")
                     .graphicsLayer { alpha = toolbarTitleAlpha.value }
             )
             if (onToggleFocus != null && layoutPolicy.readerTwoPane) {
@@ -768,15 +762,37 @@ private fun PostScreenContent(
         }
         if (webFallback.value) {
             Box(Modifier.weight(1f).fillMaxWidth()) {
-                if (webCookiesReady) {
-                    WebPageView(NgaDomains.url(ngaDomain, viewModel.webReadPath()))
-                } else {
-                    Box(Modifier.fillMaxSize(), Alignment.Center) {
+                var attempt by remember { mutableIntStateOf(0) }
+                var ready by remember(viewModel, ngaDomain, attempt) { mutableStateOf<Boolean?>(null) }
+                LaunchedEffect(viewModel, ngaDomain, attempt) {
+                    viewModel.prepareWebCookies()
+                    ready = viewModel.webCookiesReady.value
+                }
+                when (ready) {
+                    true -> WebPageView(NgaDomains.url(ngaDomain, viewModel.webReadPath()))
+                    false -> Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(16.dp)) {
+                        Text("暂时无法同步网页登录状态")
+                        TextButton(onClick = { attempt++ }) { Text("重试同步") }
+                        TextButton(onClick = { webFallback.value = false }) { Text("返回原生阅读") }
+                    }
+                    null -> Box(Modifier.fillMaxSize(), Alignment.Center) {
                         CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
                     }
                 }
             }
         } else {
+        refreshError?.let { message ->
+            TextButton(
+                onClick = viewModel::retryRefresh,
+                modifier = Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.errorContainer)
+                    .testTag("reader-refresh-error")
+            ) {
+                Text(message, maxLines = 2, overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f).padding(horizontal = 8.dp),
+                    color = MaterialTheme.colorScheme.onErrorContainer)
+                Text("重新加载", color = MaterialTheme.colorScheme.onErrorContainer)
+            }
+        }
         PullToRefreshBox(
             isRefreshing = isRefreshing,
             onRefresh = viewModel::refresh,
@@ -797,7 +813,6 @@ private fun PostScreenContent(
                         Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surface)
                             .loadedSurfaceFade(loadedAlpha, MaterialTheme.colorScheme.surface)
                             .nestedScroll(dockState.nestedScrollConnection)
-                            .onGloballyPositioned { readingViewportTop = it.positionInWindow().y }
                             .testTag("post-reading-list"),
                         state = listState,
                         contentPadding = PaddingValues(bottom = 128.dp)
@@ -835,7 +850,7 @@ private fun PostScreenContent(
                                 mediumReading = mediumReading,
                                 readingTextScale = readingTextScale,
                                 topicTitle = topicTitle,
-                                onTitleBottomChanged = { openingTitleBottom = it },
+                                onTitleHeightChanged = { openingTitleHeight = it },
                                 isFirstReply = post.pid == firstReplyPid,
                                 replyCount = (totalRows - 1).coerceAtLeast(0),
                                 partBody = openingBlocks,
@@ -928,15 +943,6 @@ private fun PostScreenContent(
                             }
                         }
                     }
-                }
-            }
-            refreshError?.let {
-                TextButton(
-                    onClick = viewModel::refresh,
-                    modifier = Modifier.align(Alignment.TopCenter)
-                        .background(MaterialTheme.colorScheme.errorContainer)
-                ) {
-                    Text("刷新失败 · 重试", color = MaterialTheme.colorScheme.onErrorContainer)
                 }
             }
         }
@@ -1093,63 +1099,85 @@ private fun PostScreenContent(
 
     // 可展开的回复编辑器：为键盘、长文本和后续引用/图片工具栏预留空间。
     if (replyOpen) {
-        val editorReady = draftFeedback != DraftFeedback.Loading && draftFeedback != DraftFeedback.RestoreFailed
-        val configuration = LocalConfiguration.current
-        val compactReplySheet = layoutPolicy.compactHeight || configuration.screenHeightDp < 520 ||
-            (configuration.screenWidthDp < 600 && configuration.screenHeightDp < 720)
-        val replyUnavailable = replyUnavailableReason(s, viewModel.cacheOnly)
-        val replyForumId = (s as? PostUiState.Success)?.posts?.firstOrNull()?.fid.orEmpty()
-        ModalBottomSheet(
-            onDismissRequest = {
-                if (!replying) {
-                    viewModel.flushReplyDraft()
-                    replyOpen = false
-                }
-            },
-            containerColor = MaterialTheme.colorScheme.surface,
-            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = compactReplySheet),
-            dragHandle = if (compactReplySheet) null else ({ BottomSheetDefaults.DragHandle() })
+        NativeReplySheet(nav, viewModel, replyNavState, s, ngaDomain, imeVisible) { replyOpen = false }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun NativeReplySheet(
+    nav: NavHostController,
+    viewModel: PostViewModel,
+    replyNavState: androidx.lifecycle.SavedStateHandle?,
+    s: PostUiState,
+    ngaDomain: String,
+    imeVisible: Boolean,
+    close: () -> Unit
+) {
+    val layoutPolicy = LocalV8LayoutPolicy.current
+    val replyTarget by viewModel.replyTarget.collectAsStateWithLifecycle()
+    val savedDraft by viewModel.draftContent.collectAsStateWithLifecycle()
+    val draftFeedback by viewModel.draftFeedback.collectAsStateWithLifecycle()
+    val replying by viewModel.replying.collectAsStateWithLifecycle()
+    val sending by rememberUpdatedState(replying)
+    var confirmClearReplyDraft by remember(replyTarget) { mutableStateOf(false) }
+    val editorReady = draftFeedback != DraftFeedback.Loading && draftFeedback != DraftFeedback.RestoreFailed
+    val configuration = LocalConfiguration.current
+    val compactReplySheet = layoutPolicy.compactHeight || configuration.screenHeightDp < 520 ||
+        (configuration.screenWidthDp < 600 && configuration.screenHeightDp < 720)
+    val replyUnavailable = replyUnavailableReason(s, viewModel.cacheOnly)
+    val replyForumId = (s as? PostUiState.Success)?.posts?.firstOrNull()?.fid.orEmpty()
+    ModalBottomSheet(
+        onDismissRequest = {
+            if (!replying) {
+                viewModel.flushReplyDraft()
+                close()
+            }
+        },
+        containerColor = MaterialTheme.colorScheme.surface,
+        sheetState = rememberModalBottomSheetState(
+            skipPartiallyExpanded = compactReplySheet,
+            confirmValueChange = { it != SheetValue.Hidden || !sending }
+        ),
+        dragHandle = if (compactReplySheet) null else ({ BottomSheetDefaults.DragHandle() })
+    ) {
+        val replyImeVisible = imeVisible || WindowInsets.ime.getBottom(LocalDensity.current) > 0
+        val compactTyping = compactReplySheet && replyImeVisible
+        Column(
+            Modifier.fillMaxWidth().navigationBarsPadding().imePadding()
+                .padding(horizontal = if (compactReplySheet) 12.dp else 20.dp)
+                .padding(bottom = if (compactTyping) 4.dp else 12.dp)
         ) {
-            val replyImeVisible = imeVisible || WindowInsets.ime.getBottom(LocalDensity.current) > 0
-            val compactTyping = compactReplySheet && replyImeVisible
-            Column(
-                Modifier.fillMaxWidth().navigationBarsPadding().imePadding()
-                    .padding(horizontal = if (compactReplySheet) 12.dp else 20.dp)
-                    .padding(bottom = if (compactTyping) 4.dp else 12.dp)
-            ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(
-                        replyTarget?.let {
-                            if (it.quote) "引用 #${it.floor} · ${formatAuthorName(it.author)}"
-                            else "回复 #${it.floor} · ${formatAuthorName(it.author)}"
-                        } ?: "回复帖子",
-                        style = if (compactReplySheet) MaterialTheme.typography.titleMedium
-                            else MaterialTheme.typography.titleLarge,
-                        modifier = Modifier.weight(1f),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    TextButton(onClick = {
-                        viewModel.flushReplyDraft()
-                        replyOpen = false
-                    }, enabled = !replying) {
-                        Text("取消")
-                    }
-                    TextButton(
-                        onClick = { viewModel.reply(savedDraft) },
-                        enabled = editorReady && !replying && savedDraft.isNotBlank() && replyUnavailable == null
-                    ) {
-                        if (replying) {
-                            CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
-                        } else {
-                            Text("发送")
-                        }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    replyTarget?.let {
+                        if (it.quote) "引用 #${it.floor} · ${formatAuthorName(it.author)}"
+                        else "回复 #${it.floor} · ${formatAuthorName(it.author)}"
+                    } ?: "回复帖子",
+                    style = if (compactReplySheet) MaterialTheme.typography.titleMedium
+                        else MaterialTheme.typography.titleLarge,
+                    modifier = Modifier.weight(1f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                TextButton(onClick = {
+                    viewModel.flushReplyDraft()
+                    close()
+                }, enabled = !replying) {
+                    Text("取消")
+                }
+                TextButton(
+                    onClick = { viewModel.reply(savedDraft) },
+                    enabled = editorReady && !replying && savedDraft.isNotBlank() && replyUnavailable == null
+                ) {
+                    if (replying) {
+                        CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
+                    } else {
+                        Text("发送")
                     }
                 }
-                Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState())) {
-                if (!compactTyping && editorReady && !replying && savedDraft.isNotBlank()) {
-                    TextButton(onClick = { confirmClearReplyDraft = true }) { Text("清空此草稿") }
-                }
+            }
+            Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState())) {
                 OutlinedTextField(
                     value = savedDraft,
                     onValueChange = { viewModel.saveDraft(it) },
@@ -1160,33 +1188,36 @@ private fun PostScreenContent(
                     modifier = Modifier.fillMaxWidth().testTag("native-reply-field")
                 )
                 if (!compactTyping) {
-                TextButton(
-                    onClick = {
-                        viewModel.flushReplyDraft()
-                        replyNavState?.apply {
-                            remove<android.os.Bundle>(ADVANCED_REPLY_DRAFT)
-                            if (savedDraft.isNotBlank()) {
-                                this[ADVANCED_REPLY_DRAFT] = advancedReplyHandoff(
-                                    replyForumId, viewModel.tid, replyTarget?.pid, replyTarget?.quote == true, savedDraft
-                                )
+                    if (editorReady && !replying && savedDraft.isNotBlank()) {
+                        TextButton(onClick = { confirmClearReplyDraft = true }) { Text("清空此草稿") }
+                    }
+                    TextButton(
+                        onClick = {
+                            viewModel.flushReplyDraft()
+                            replyNavState?.apply {
+                                remove<android.os.Bundle>(ADVANCED_REPLY_DRAFT)
+                                if (savedDraft.isNotBlank()) {
+                                    this[ADVANCED_REPLY_DRAFT] = advancedReplyHandoff(
+                                        replyForumId, viewModel.tid, replyTarget?.pid, replyTarget?.quote == true, savedDraft
+                                    )
+                                }
                             }
-                        }
-                        replyOpen = false
-                        nav.navigate(
-                            Routes.webReplyRoute(
-                                ngaDomain,
-                                replyForumId,
-                                viewModel.tid,
-                                replyTarget?.pid,
-                                quote = replyTarget?.quote == true
+                            close()
+                            nav.navigate(
+                                Routes.webReplyRoute(
+                                    ngaDomain,
+                                    replyForumId,
+                                    viewModel.tid,
+                                    replyTarget?.pid,
+                                    quote = replyTarget?.quote == true
+                                )
                             )
-                        )
-                    },
-                    modifier = Modifier.align(Alignment.End),
-                    enabled = editorReady && !replying && replyForumId.isNotBlank()
-                ) {
-                    Text("图片、附件与高级格式")
-                }
+                        },
+                        modifier = Modifier.align(Alignment.End),
+                        enabled = editorReady && !replying && replyForumId.isNotBlank()
+                    ) {
+                        Text("图片、附件与高级格式")
+                    }
                 }
                 if (!compactTyping || draftFeedback == DraftFeedback.SaveFailed ||
                     draftFeedback == DraftFeedback.RestoreFailed) Text(
@@ -1208,24 +1239,23 @@ private fun PostScreenContent(
                 } else if (draftFeedback == DraftFeedback.RestoreFailed) {
                     TextButton(onClick = viewModel::retryReplyDraft) { Text("重试读取") }
                 }
-                }
             }
         }
-        if (confirmClearReplyDraft) {
-            AlertDialog(
-                onDismissRequest = { confirmClearReplyDraft = false },
-                title = { Text("清空此草稿？") },
-                confirmButton = {
-                    TextButton(onClick = {
-                        confirmClearReplyDraft = false
-                        viewModel.discardDraft()
-                    }) { Text("清空") }
-                },
-                dismissButton = {
-                    TextButton(onClick = { confirmClearReplyDraft = false }) { Text("保留草稿") }
-                }
-            )
-        }
+    }
+    if (confirmClearReplyDraft) {
+        AlertDialog(
+            onDismissRequest = { confirmClearReplyDraft = false },
+            title = { Text("清空此草稿？") },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmClearReplyDraft = false
+                    viewModel.discardDraft()
+                }) { Text("清空") }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmClearReplyDraft = false }) { Text("保留草稿") }
+            }
+        )
     }
 }
 
@@ -1334,6 +1364,8 @@ internal fun compactPageLabel(currentPage: Int, totalPages: Int, largeText: Bool
     }
 }
 
+private fun openingTopPadding(mediumReading: Boolean) = if (mediumReading) 28.dp else 20.dp
+
 /** 连续讨论流中的单个楼层：标题、作者、正文和楼中楼保持清晰但克制的层级。 */
 @Composable
 private fun PostCard(
@@ -1342,7 +1374,7 @@ private fun PostCard(
     mediumReading: Boolean,
     readingTextScale: Float,
     topicTitle: String,
-    onTitleBottomChanged: (Float) -> Unit,
+    onTitleHeightChanged: (Int) -> Unit,
     isFirstReply: Boolean,
     replyCount: Int,
     partBody: List<PostBlock>?,
@@ -1362,13 +1394,15 @@ private fun PostCard(
     val mainBody = post.lou == 0
     val baseBody = MaterialTheme.typography.bodyLarge
     val replyBody = MaterialTheme.typography.bodyMedium
-    val bodyStyle = if (mainBody) baseBody.copy(
-        fontSize = baseBody.fontSize * if (mediumReading) 1.125f else 1f,
-        lineHeight = baseBody.lineHeight * if (mediumReading) 33f / 26f else 30f / 26f
-    ) else replyBody.copy(
-        fontSize = replyBody.fontSize * if (mediumReading) 16f / 14f else 1f,
-        lineHeight = replyBody.lineHeight * if (mediumReading) 27.5f / 22f else 25f / 22f
-    )
+    val bodyStyle = remember(baseBody, replyBody, mainBody, mediumReading) {
+        if (mainBody) baseBody.copy(
+            fontSize = baseBody.fontSize * if (mediumReading) 1.125f else 1f,
+            lineHeight = baseBody.lineHeight * if (mediumReading) 33f / 26f else 30f / 26f
+        ) else replyBody.copy(
+            fontSize = replyBody.fontSize * if (mediumReading) 16f / 14f else 15f / 14f,
+            lineHeight = replyBody.lineHeight * if (mediumReading) 27.5f / 22f else 26f / 22f
+        )
+    }
     var floorMenuOpen by remember(post.pid) { mutableStateOf(false) }
     if (floorMenuOpen) {
         DisposableEffect(post.pid) {
@@ -1380,48 +1414,54 @@ private fun PostCard(
     Column(
         Modifier.fillMaxWidth()
             .padding(
-                start = if (mediumReading) 40.dp else 24.dp,
-                end = if (mediumReading) 40.dp else 24.dp,
-                top = if (!showStart) 0.dp else if (mainBody) (if (mediumReading) 32.dp else 24.dp) else 18.dp,
-                bottom = if (!showEnd) 0.dp else if (mainBody) 20.dp else 16.dp
+                // Keep text and links outside the 20 dp edge gestures in Books mode.
+                start = if (mediumReading) 40.dp else 20.dp,
+                end = if (mediumReading) 40.dp else 20.dp,
+                top = if (!showStart) 0.dp else if (mainBody) openingTopPadding(mediumReading) else 14.dp,
+                bottom = if (!showEnd) 0.dp else if (mainBody) 20.dp else 10.dp
             )
     ) {
         if (showStart) {
         if (mainBody && topicTitle.isNotBlank()) {
             Text(
                 topicTitle,
-                modifier = Modifier.onGloballyPositioned {
-                    onTitleBottomChanged(it.positionInWindow().y + it.size.height)
-                },
+                modifier = Modifier.semantics { heading() }.onSizeChanged { onTitleHeightChanged(it.height) },
                 style = MaterialTheme.typography.headlineLarge.copy(
                     fontSize = (if (mediumReading) 32.sp else 26.sp) * readingTextScale,
                     lineHeight = (if (mediumReading) 45.sp else 36.sp) * readingTextScale,
-                    letterSpacing = (-0.7).sp
+                    letterSpacing = (-0.4).sp,
+                    lineBreak = LineBreak.Heading
                 ),
-                fontWeight = FontWeight.Medium,
+                fontWeight = FontWeight.SemiBold,
                 color = MaterialTheme.colorScheme.onSurface
             )
-            Spacer(Modifier.height(if (mediumReading) 26.dp else 20.dp))
+            Spacer(Modifier.height(if (mediumReading) 18.dp else 12.dp))
         } else if (isFirstReply) {
             Row(verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(9.dp)) {
-                Text("全部回复", fontSize = if (mediumReading) 21.sp else 18.sp,
+                Text("全部回复", modifier = Modifier.semantics { heading() },
+                    fontSize = if (mediumReading) 21.sp else 18.sp,
                     fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurface)
                 Text("${replyCount.coerceAtLeast(0)} 条讨论",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
-            Spacer(Modifier.height(15.dp))
+            Spacer(Modifier.height(8.dp))
         }
-        // 作者行
+        // Large accessibility text needs the full width for a date and time.
+        val dateBelowAuthor = LocalDensity.current.fontScale >= 1.3f && !mediumReading
+        val dateStyle = MaterialTheme.typography.labelSmall.copy(
+            fontSize = 12.sp, lineHeight = 17.sp
+        )
         Row(verticalAlignment = Alignment.CenterVertically) {
-            AuthorAvatar(post.avatar, post.author, if (mainBody && mediumReading) 40.dp else if (mainBody) 35.dp else 30.dp)
+            val author = remember(post.author) { formatAuthorName(post.author) }
+            AuthorAvatar(post.avatar, author, if (mainBody && mediumReading) 40.dp else if (mainBody) 35.dp else 30.dp)
             Column(Modifier.weight(1f).padding(start = if (mediumReading) 13.dp else 10.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(
-                        formatAuthorName(post.author),
+                        author,
                         style = MaterialTheme.typography.labelLarge.copy(
-                            fontSize = if (mainBody && mediumReading) 14.sp else if (mainBody) 12.sp else 11.sp),
+                            fontSize = if (mainBody) 14.sp else 13.sp, lineHeight = 19.sp),
                         fontWeight = FontWeight.SemiBold,
                         color = MaterialTheme.colorScheme.onSurface,
                         maxLines = 1,
@@ -1443,15 +1483,15 @@ private fun PostCard(
                         }
                     }
                 }
-                Spacer(Modifier.height(3.dp))
-                Text(formatRelative(post.postDate),
-                    style = MaterialTheme.typography.labelSmall.copy(
-                        fontSize = if (mainBody && mediumReading) 12.sp else 11.sp,
-                        lineHeight = if (mainBody && mediumReading) 17.sp else 16.sp),
-                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+                if (!dateBelowAuthor) {
+                    Spacer(Modifier.height(3.dp))
+                    Text(formatRelative(post.postDate), style = dateStyle,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
             }
             Text(
                 "#${post.lou}",
+                modifier = Modifier.padding(start = 6.dp),
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
@@ -1460,7 +1500,7 @@ private fun PostCard(
                     Icon(Icons.Filled.MoreHoriz, contentDescription = "${post.lou}楼操作",
                         modifier = Modifier.size(18.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
-                DropdownMenu(
+                if (floorMenuOpen) DropdownMenu(
                     expanded = floorMenuOpen,
                     onDismissRequest = { floorMenuOpen = false }
                 ) {
@@ -1516,12 +1556,17 @@ private fun PostCard(
                 }
             }
         }
+        if (dateBelowAuthor && post.postDate > 0) {
+            Text(formatRelative(post.postDate), style = dateStyle,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.testTag("post-date-${post.lou}"))
+        }
         if (mainBody) {
-            Spacer(Modifier.height(if (mediumReading) 27.dp else 20.dp))
+            Spacer(Modifier.height(if (mediumReading) 18.dp else 12.dp))
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-            Spacer(Modifier.height(if (mediumReading) 31.dp else 23.dp))
+            Spacer(Modifier.height(if (mediumReading) 22.dp else 16.dp))
         } else {
-            Spacer(Modifier.height(10.dp))
+            Spacer(Modifier.height(6.dp))
         }
         }
         // 正文
@@ -1529,14 +1574,22 @@ private fun PostCard(
             blocks.forEach { block -> RenderBlock(block, onImage, onJumpToFloor, bodyStyle) }
         }
         if (!mainBody) {
-            Row(Modifier.padding(top = 12.dp).testTag("post-reply-actions"),
-                horizontalArrangement = Arrangement.spacedBy(18.dp)) {
-                Text("回复", modifier = Modifier.clickable { onReply(post, false) },
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant)
-                Text("引用", modifier = Modifier.clickable { onReply(post, true) },
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Row(Modifier.testTag("post-reply-actions"), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                repeat(2) { index ->
+                    val quote = index == 1
+                    val label = if (quote) "引用" else "回复"
+                    TextButton(
+                        onClick = { onReply(post, quote) },
+                        modifier = Modifier.heightIn(min = 48.dp).widthIn(min = 56.dp)
+                            .semantics { contentDescription = "${label}第 ${post.lou} 楼" },
+                        contentPadding = PaddingValues(horizontal = 8.dp)
+                    ) {
+                        Icon(if (quote) Icons.Filled.FormatQuote else Icons.AutoMirrored.Filled.Reply,
+                            contentDescription = null, modifier = Modifier.size(17.dp))
+                        Spacer(Modifier.width(5.dp))
+                        Text(label, style = MaterialTheme.typography.labelMedium)
+                    }
+                }
             }
         }
         // 签名
@@ -1598,7 +1651,7 @@ private fun AuthorAvatar(avatar: String, author: String, size: androidx.compose.
                 contentColor = MaterialTheme.colorScheme.primary
             ) {
                 Box(contentAlignment = Alignment.Center) {
-                    Text(formatAuthorName(author).take(1).ifBlank { "?" },
+                    Text(author.take(Character.charCount(author.codePointAt(0))),
                         fontSize = if (size >= 40.dp) 15.sp else 13.sp,
                         color = MaterialTheme.colorScheme.primary)
                 }
@@ -1686,7 +1739,7 @@ private fun RenderBlock(
                 )
             } else {
                 var retryKey by remember(block.url) { mutableStateOf(0) }
-                key(retryKey) {
+                    key(block.url, retryKey) {
                     var state by remember { mutableStateOf(ContentImageState.Loading) }
                     val loadedAlpha = rememberLoadedContentAlpha(state == ContentImageState.Success)
                     Box(
@@ -1698,7 +1751,7 @@ private fun RenderBlock(
                     ) {
                         AsyncImage(
                             model = block.url,
-                            contentDescription = null,
+                            contentDescription = if (state == ContentImageState.Success) "查看大图" else null,
                             contentScale = ContentScale.Fit,
                             onLoading = { state = ContentImageState.Loading },
                             onSuccess = { state = ContentImageState.Success },
@@ -1949,6 +2002,7 @@ private fun RenderBlock(
                                 role = Role.Button,
                                 onClickLabel = if (expanded) "收起" else "展开"
                             ) { expanded = !expanded }
+                            .heightIn(min = 48.dp)
                             .padding(horizontal = 12.dp, vertical = 11.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
@@ -1983,14 +2037,16 @@ private fun RenderBlock(
                     .fillMaxWidth()
                     .padding(vertical = 4.dp)
                     .then(
-                        if (floor != null) Modifier.clickable { onJumpToFloor(floor) } else Modifier
+                        if (floor != null) Modifier.clickable(role = Role.Button,
+                            onClickLabel = "跳转到第 ${floor} 楼") { onJumpToFloor(floor) } else Modifier
                     ),
                 shape = RoundedCornerShape(9.dp),
                 color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.46f),
                 contentColor = MaterialTheme.colorScheme.onPrimaryContainer
             ) {
                 Row(
-                    modifier = Modifier.padding(horizontal = 11.dp, vertical = 9.dp),
+                    modifier = Modifier.heightIn(min = if (floor == null) 0.dp else 48.dp)
+                        .padding(horizontal = 11.dp, vertical = 9.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Icon(
@@ -2027,25 +2083,30 @@ private fun RenderBlock(
                     .background(MaterialTheme.colorScheme.background)
                     .leadingAccent(quoteAccent)
                     .then(
-                        if (floor != null) Modifier.clickable { onJumpToFloor(floor) } else Modifier
+                        if (floor != null) Modifier.clickable(role = Role.Button,
+                            onClickLabel = "跳转到第 ${floor} 楼") { onJumpToFloor(floor) } else Modifier
                     )
                     .testTag("post-quote")
             ) {
                 Column(
                     Modifier.weight(1f)
-                        .padding(start = 17.dp, end = 16.dp, top = 15.dp, bottom = 15.dp)
+                        .padding(start = 14.dp, end = 12.dp, top = 12.dp, bottom = 12.dp)
                 ) {
                     val head = buildString {
                         append("回复")
                         if (block.refName != null) append(" @${block.refName}")
                         if (floor != null) append(" · #$floor")
                     }
-                    Text(
-                        head,
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.primary,
-                        fontWeight = FontWeight.Medium
-                    )
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(head, modifier = Modifier.weight(1f),
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.primary,
+                            fontWeight = FontWeight.Medium)
+                        if (floor != null) {
+                            Icon(Icons.AutoMirrored.Filled.Reply, contentDescription = null,
+                                modifier = Modifier.size(18.dp), tint = MaterialTheme.colorScheme.primary)
+                        }
+                    }
                     Spacer(Modifier.height(4.dp))
                     block.blocks.forEach { RenderBlock(it, onImage, onJumpToFloor, bodyStyle) }
                 }
@@ -2103,7 +2164,9 @@ private fun WebPageView(url: String) {
                 settings.domStorageEnabled = true
                 settings.loadsImagesAutomatically = true
                 settings.blockNetworkImage = false
-                settings.mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
+                settings.allowFileAccess = false
+                settings.allowContentAccess = false
+                settings.mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
                 // 回退页沿用正常缓存，避免首次加载时额外清空共享 WebView 缓存。
                 settings.cacheMode = WebSettings.LOAD_DEFAULT
                 settings.useWideViewPort = true

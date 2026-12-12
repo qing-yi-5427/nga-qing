@@ -9,11 +9,13 @@ import com.qingyi5427.ngaqing.data.repository.ServerFavoriteSelection
 import com.qingyi5427.ngaqing.ui.post.FavoriteFolderUiState
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
@@ -35,28 +37,32 @@ class FavoritesViewModel @Inject constructor(private val repo: NgaRepository) : 
     private var manageGeneration = 0L
     private var manageSession: RequestPreferences? = null
 
-    /** These are local labels, not the NGA account's cloud folders. */
-    val folders: StateFlow<List<String>> = repo.favorites()
+    private val records = repo.favorites()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    /** Local labels for this account. Both views share one Room subscription. */
+    val folders: StateFlow<List<String>> = records
         .map { items -> items.map { it.folder }.distinct().sorted() }
-        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
-    val visitedTids: StateFlow<Set<String>> = repo.history()
-        .map { items -> items.mapTo(mutableSetOf()) { it.tid } }
-        .stateIn(viewModelScope, SharingStarted.Eagerly, emptySet())
+        .flowOn(Dispatchers.Default)
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(), emptyList())
+    val visitedTids: StateFlow<Set<String>> = repo.visitedTids()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptySet())
     val favorites: StateFlow<List<FavoriteEntity>> =
-        combine(repo.favorites(), query, sort, folder) { items, q, order, selectedFolder ->
+        combine(records, query, sort, folder) { items, q, order, selectedFolder ->
+            if (selectedFolder == null && q.isBlank() && order == FavoriteSort.NEWEST) return@combine items
             items.asSequence()
                 .filter { selectedFolder == null || it.folder == selectedFolder }
                 .filter { q.isBlank() || it.title.contains(q, true) || it.author.contains(q, true) }
                 .let { sequence ->
                     when (order) {
-                        FavoriteSort.NEWEST -> sequence.sortedByDescending { it.ts }
+                        FavoriteSort.NEWEST -> sequence // Already ordered by the DAO.
                         FavoriteSort.TITLE -> sequence.sortedBy { it.title }
                         FavoriteSort.AUTHOR -> sequence.sortedBy { it.author }
                     }
                 }.toList()
-        }.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+        }.flowOn(Dispatchers.Default).stateIn(viewModelScope, SharingStarted.WhileSubscribed(), emptyList())
 
-    fun setQuery(value: String) { query.value = value }
+    fun setQuery(value: String) { query.value = value.trim() }
     fun setSort(value: FavoriteSort) { sort.value = value }
     fun setFolder(value: String?) { folder.value = value }
 

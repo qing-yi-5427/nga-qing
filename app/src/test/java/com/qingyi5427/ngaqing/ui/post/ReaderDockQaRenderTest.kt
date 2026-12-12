@@ -75,6 +75,9 @@ class ReaderDockQaRenderTest {
             }
             action.performClick()
         }
+        val jump = actions[1].second.getUnclippedBoundsInRoot()
+        val author = actions[2].second.getUnclippedBoundsInRoot()
+        check(author.top >= jump.bottom) { "Large text should use two non-overlapping rows at 288dp" }
         assertEquals(listOf(1, 1, 1, 1), taps.toList())
         assertEquals("Every action must reset the idle timer", 4, interactions)
         compose.onNodeWithContentDescription("收藏").performTouchInput { click() }

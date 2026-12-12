@@ -23,10 +23,13 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListScope
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.draw.clip
@@ -35,22 +38,20 @@ import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowForwardIos
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.KeyboardArrowRight
 import androidx.compose.material.icons.outlined.Book
 import androidx.compose.material.icons.outlined.ChatBubbleOutline
-import androidx.compose.material.icons.outlined.Code
-import androidx.compose.material.icons.outlined.Devices
-import androidx.compose.material.icons.outlined.Lightbulb
-import androidx.compose.material.icons.outlined.SportsEsports
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Button
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
@@ -59,11 +60,16 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import coil.compose.AsyncImage
+import com.qingyi5427.ngaqing.ui.board.ForumArtwork
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavHostController
@@ -73,10 +79,11 @@ import com.qingyi5427.ngaqing.data.model.ThreadItem
 import com.qingyi5427.ngaqing.ui.Routes
 import com.qingyi5427.ngaqing.ui.adaptive.LocalV8LayoutPolicy
 import com.qingyi5427.ngaqing.ui.chrome.AppBottomBar
-import com.qingyi5427.ngaqing.ui.chrome.AppTopBar
+import com.qingyi5427.ngaqing.ui.chrome.EditorialPageTitle
 import com.qingyi5427.ngaqing.ui.chrome.EditorialRootTopBar
 import com.qingyi5427.ngaqing.ui.chrome.LocalRootNavigationRail
 import com.qingyi5427.ngaqing.ui.chrome.rememberScrollDockState
+import com.qingyi5427.ngaqing.ui.chrome.rootDockClearance
 import com.qingyi5427.ngaqing.ui.design.NgaStatePanel
 import com.qingyi5427.ngaqing.ui.util.formatAuthorName
 import com.qingyi5427.ngaqing.ui.util.formatRelative
@@ -85,7 +92,11 @@ import java.util.Date
 import java.util.Locale
 
 @Composable
-fun DiscoverScreen(nav: NavHostController, viewModel: DiscoverViewModel = hiltViewModel()) {
+fun DiscoverScreen(
+    nav: NavHostController,
+    viewModel: DiscoverViewModel = hiltViewModel(),
+    guest: Boolean = false
+) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     val history by viewModel.history.collectAsStateWithLifecycle()
     val favorites by viewModel.favoriteBoards.collectAsStateWithLifecycle()
@@ -96,11 +107,11 @@ fun DiscoverScreen(nav: NavHostController, viewModel: DiscoverViewModel = hiltVi
     val narrowListState = rememberLazyListState()
     val wideDiscussionListState = rememberLazyListState()
     val wideContextListState = rememberLazyListState()
-    val bottom = if (hasDock) 96.dp else 24.dp
+    val bottom = if (hasDock) rootDockClearance() else 24.dp
     val pagePadding = when {
         policy.availableWidthDp >= 840f -> 34.dp
         policy.mediumComfortTypography -> 30.dp
-        else -> 26.dp
+        else -> 20.dp
     }
     Box(
             Modifier.fillMaxSize()
@@ -111,7 +122,8 @@ fun DiscoverScreen(nav: NavHostController, viewModel: DiscoverViewModel = hiltVi
             Column(Modifier.fillMaxSize().windowInsetsPadding(
                 WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal)
             )) {
-                EditorialRootTopBar(nav, Routes.DISCOVER, "你的社区",
+                val date = remember { SimpleDateFormat("M 月 d 日 EEEE", Locale.CHINA).format(Date()) }
+                EditorialRootTopBar(nav, Routes.DISCOVER, date,
                     Modifier.padding(horizontal = pagePadding))
                 when (val current = state) {
                     DiscoverState.Loading -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -122,17 +134,23 @@ fun DiscoverScreen(nav: NavHostController, viewModel: DiscoverViewModel = hiltVi
                     )
                     is DiscoverState.Ready -> BoxWithConstraints(Modifier.fillMaxSize()) {
                         val wide = policy.homeTwoRegions && maxWidth >= 680.dp
+                        val browseOtherBoards = current.discussionRestricted()
+                        val login: (() -> Unit)? = if (guest && browseOtherBoards) {
+                            { nav.navigate(Routes.LOGIN) }
+                        } else null
                         val openDiscussions = {
                             val board = current.discussionBoard
-                            nav.navigate(if (board == null) Routes.BOARDS
+                            nav.navigate(if (board == null || browseOtherBoards) Routes.BOARDS
                                 else Routes.threadRoute(board.fid, board.name, board.stid))
                         }
                         val onDiscussion: (ThreadItem) -> Unit = { item ->
-                            current.discussionBoard?.let { board ->
-                                // Keep the source topic-list entry for the wide reading pane.
+                            val board = current.discussionBoard
+                            if (wide && board != null) {
                                 nav.navigate(Routes.threadRoute(board.fid, board.name, board.stid))
+                                nav.navigate(Routes.postRoute(item.tid))
+                            } else {
+                                nav.navigate(Routes.discussionRoute(item.tid, board))
                             }
-                            nav.navigate(Routes.postRoute(item.tid))
                         }
                         if (wide) {
                             Column(Modifier.fillMaxSize()) {
@@ -144,12 +162,8 @@ fun DiscoverScreen(nav: NavHostController, viewModel: DiscoverViewModel = hiltVi
                                     LazyColumn(Modifier.weight(0.58f).fillMaxHeight(),
                                         state = wideDiscussionListState,
                                         contentPadding = PaddingValues(bottom = bottom)) {
-                                        item { SectionHeading("正在讨论", "查看全部", openDiscussions) }
-                                        item { DiscussionStatus(current, viewModel::refresh) }
-                                        if (current.discussions.isNotEmpty()) item {
-                                            DiscussionGroup(current.discussions.take(16), policy.mediumComfortTypography,
-                                                onDiscussion)
-                                        }
+                                        discussionSection(current, policy.mediumComfortTypography, openDiscussions,
+                                            viewModel::refresh, onDiscussion, login)
                                     }
                                     LazyColumn(Modifier.weight(0.42f).fillMaxHeight(),
                                         state = wideContextListState,
@@ -168,7 +182,7 @@ fun DiscoverScreen(nav: NavHostController, viewModel: DiscoverViewModel = hiltVi
                                 }
                             }
                         } else {
-                            LazyColumn(Modifier.fillMaxSize(),
+                            LazyColumn(Modifier.fillMaxSize().testTag("discover-list"),
                                 state = narrowListState,
                                 contentPadding = PaddingValues(start = pagePadding,
                                     end = pagePadding, bottom = bottom)) {
@@ -176,7 +190,7 @@ fun DiscoverScreen(nav: NavHostController, viewModel: DiscoverViewModel = hiltVi
                                     onSearch = { nav.navigate(Routes.searchRoute(null)) }) }
                                 item { BoardSection(favorites.ifEmpty { current.boards }.take(4),
                                     favoriteBased = favorites.isNotEmpty(),
-                                    fourColumns = maxWidth >= 380.dp && maxWidth < 600.dp &&
+                                    fourColumns = maxWidth >= 360.dp && maxWidth < 600.dp &&
                                         LocalDensity.current.fontScale < 1.3f,
                                     onOpen = { board -> nav.navigate(Routes.threadRoute(board.fid, board.name, board.stid)) },
                                     onAll = { nav.navigate(Routes.BOARDS) }) }
@@ -186,12 +200,8 @@ fun DiscoverScreen(nav: NavHostController, viewModel: DiscoverViewModel = hiltVi
                                 item { ContinueReading(history.firstOrNull(),
                                     onOpen = { tid -> nav.navigate(Routes.postRoute(tid)) },
                                     onHistory = { nav.navigate(Routes.HISTORY) }) }
-                                item { SectionHeading("正在讨论", "查看全部", openDiscussions) }
-                                item { DiscussionStatus(current, viewModel::refresh) }
-                                if (current.discussions.isNotEmpty()) item {
-                                    DiscussionGroup(current.discussions.take(16), policy.mediumComfortTypography,
-                                        onDiscussion)
-                                }
+                                discussionSection(current, policy.mediumComfortTypography, openDiscussions,
+                                    viewModel::refresh, onDiscussion, login)
                             }
                         }
                     }
@@ -203,74 +213,94 @@ fun DiscoverScreen(nav: NavHostController, viewModel: DiscoverViewModel = hiltVi
     }
 }
 
+private fun DiscoverState.Ready.discussionRestricted() =
+    discussions.isEmpty() && discussionError?.contains("HTTP 403", ignoreCase = true) == true
+
 @Composable
-private fun DiscussionStatus(state: DiscoverState.Ready, onRefresh: () -> Unit) {
+private fun DiscussionStatus(state: DiscoverState.Ready, onRefresh: () -> Unit, login: (() -> Unit)?) {
     val message = when {
-        state.discussionLoading -> "正在加载讨论…"
-        state.fromCache -> "显示离线缓存 · 点此刷新"
+        state.discussionLoading && state.fromCache -> "正在更新，先显示缓存内容"
+        state.discussionLoading -> if (state.discussions.isEmpty()) "正在加载讨论…" else "正在更新讨论…"
+        state.fromCache && state.discussions.isNotEmpty() ->
+            "离线缓存" + if (state.cachedAt > 0) " · ${formatRelative(state.cachedAt)}更新" else ""
         state.discussions.isNotEmpty() && state.discussionError != null -> "刷新失败 · 仍显示上次的讨论"
         state.discussions.isEmpty() -> {
             val error = state.discussionError
-            val detail = if (error?.contains("HTTP 403", ignoreCase = true) == true) {
-                "当前无法加载该版块的讨论"
+            val detail = if (state.discussionRestricted()) {
+                val name = state.discussionBoard?.name?.takeIf { it.isNotBlank() } ?: "该版块"
+                "暂时无法访问「$name」的讨论。"
             } else discoverErrorText(error ?: "暂无讨论")
-            InlineState(detail, onRefresh)
+            InlineState(detail, onRefresh, login)
             return
         }
         else -> return
     }
     Text(message, color = MaterialTheme.colorScheme.onSurfaceVariant,
         style = MaterialTheme.typography.labelMedium,
-        modifier = Modifier.then(if (state.discussionLoading) Modifier else Modifier.clickable(onClick = onRefresh))
-            .padding(bottom = 8.dp))
+        modifier = Modifier.padding(bottom = 8.dp))
 }
 
 @Composable
 private fun DiscoverMasthead(comfortable: Boolean, onSearch: () -> Unit,
     modifier: Modifier = Modifier) {
-    val date = remember { SimpleDateFormat("M 月 d 日 · EEEE", Locale.CHINA).format(Date()) }
-    Column(modifier.fillMaxWidth().padding(top = if (comfortable) 14.dp else 11.dp,
-        bottom = if (comfortable) 20.dp else 18.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(date, fontSize = if (comfortable) 13.sp else 12.sp,
-                lineHeight = if (comfortable) 18.sp else 16.sp,
+    val searchLabel = "搜索主题与版块"
+    val effectiveWidth = LocalV8LayoutPolicy.current.availableWidthDp / LocalDensity.current.fontScale
+    Row(modifier.fillMaxWidth().padding(vertical = if (comfortable) 10.dp else 4.dp),
+        verticalAlignment = Alignment.CenterVertically) {
+        EditorialPageTitle("发现", compact = effectiveWidth < 210f)
+        Spacer(Modifier.weight(1f))
+        Row(Modifier.clip(CircleShape).background(MaterialTheme.colorScheme.surfaceVariant)
+            .clickable(role = Role.Button, onClick = onSearch)
+            .semantics { contentDescription = searchLabel }
+            .heightIn(min = 48.dp).widthIn(min = 48.dp).padding(horizontal = 14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally)) {
+            Icon(Icons.Filled.Search, contentDescription = null,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(20.dp))
+            if (effectiveWidth >= 210f) Text(if (effectiveWidth >= 320f) searchLabel else "搜索",
+                modifier = Modifier.clearAndSetSemantics {},
+                fontSize = 14.sp, lineHeight = 20.sp, maxLines = 1,
                 color = MaterialTheme.colorScheme.onSurfaceVariant)
-            if (comfortable) {
-                Text("  ·  今日正在发生", fontSize = 12.sp, lineHeight = 16.sp,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
-        }
-        Row(verticalAlignment = Alignment.CenterVertically,
-            modifier = Modifier.fillMaxWidth().padding(top = 7.dp)) {
-            Text("发现", fontSize = if (comfortable) 40.sp else 35.sp,
-                lineHeight = if (comfortable) 46.sp else 42.sp,
-                fontWeight = FontWeight.Medium, color = MaterialTheme.colorScheme.onBackground)
-            Text(".", fontSize = if (comfortable) 40.sp else 35.sp,
-                lineHeight = if (comfortable) 46.sp else 42.sp,
-                fontWeight = FontWeight.Medium, color = MaterialTheme.colorScheme.primary)
-            Spacer(Modifier.weight(1f))
-            IconButton(onClick = onSearch, modifier = Modifier.size(48.dp)) {
-                Icon(Icons.Filled.Search, contentDescription = "搜索主题与版块",
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.size(22.dp))
-            }
         }
     }
 }
 
 @Composable
-private fun SectionHeading(title: String, action: String, onAction: () -> Unit) {
+private fun SectionHeading(
+    title: String, action: String, onAction: () -> Unit,
+    onRefresh: (() -> Unit)? = null, refreshing: Boolean = false
+) {
     val policy = LocalV8LayoutPolicy.current
     val comfortable = policy.mediumComfortTypography
-    Row(Modifier.fillMaxWidth().padding(top = if (policy.availableWidthDp >= 840f) 6.dp else 16.dp,
-        bottom = if (policy.availableWidthDp >= 840f) 2.dp else if (comfortable) 12.dp else 8.dp),
-        verticalAlignment = Alignment.CenterVertically) {
-        Text(title, fontSize = if (comfortable) 19.sp else if (policy.availableWidthDp >= 840f) 15.sp else 18.sp,
+    val actionsWidth = if (onRefresh == null) 25.dp else 73.dp
+    val stacked = with(LocalDensity.current) {
+        // Both strings are four CJK glyphs. Keep room for the action and refresh icons.
+        policy.availableWidthDp.dp - 40.dp < 18.sp.toDp() * title.length +
+            13.sp.toDp() * action.length + actionsWidth
+    }
+    @Composable fun Title(modifier: Modifier) {
+        Text(title, fontSize = if (comfortable) 19.sp else 18.sp,
             lineHeight = if (comfortable) 28.sp else 25.sp,
-            fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f))
-        Row(Modifier.clickable(onClick = onAction).heightIn(min = 48.dp)
+            color = MaterialTheme.colorScheme.onBackground, fontWeight = FontWeight.SemiBold,
+            modifier = modifier.semantics { heading() })
+    }
+    if (stacked) Title(Modifier.padding(top = 12.dp))
+    Row(Modifier.fillMaxWidth().padding(top = when {
+        stacked -> 0.dp
+        policy.availableWidthDp >= 840f -> 6.dp
+        else -> 10.dp
+    }, bottom = if (comfortable) 6.dp else 4.dp),
+        verticalAlignment = Alignment.CenterVertically) {
+        if (stacked) Spacer(Modifier.weight(1f)) else Title(Modifier.weight(1f))
+        if (onRefresh != null) {
+            IconButton(onClick = onRefresh, enabled = !refreshing) {
+                if (refreshing) CircularProgressIndicator(Modifier.size(17.dp), strokeWidth = 2.dp)
+                else Icon(Icons.Filled.Refresh, contentDescription = "刷新讨论", modifier = Modifier.size(19.dp))
+            }
+        }
+        Row(Modifier.clickable(role = Role.Button, onClick = onAction).heightIn(min = 48.dp)
             .padding(start = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text(action, fontSize = if (comfortable) 13.sp else 12.sp,
+            Text(action, fontSize = 13.sp,
                 lineHeight = if (comfortable) 18.sp else 16.sp,
                 color = MaterialTheme.colorScheme.primary)
             Icon(Icons.Filled.KeyboardArrowRight, contentDescription = null,
@@ -283,34 +313,46 @@ private fun SectionHeading(title: String, action: String, onAction: () -> Unit) 
 private fun ContinueReading(history: HistoryEntity?, onOpen: (String) -> Unit, onHistory: () -> Unit) {
     val policy = LocalV8LayoutPolicy.current
     val comfortable = policy.mediumComfortTypography
-    SectionHeading("继续阅读", "阅读记录", onHistory)
     if (history == null) {
-        InlineState("读过的帖子会出现在这里")
+        val compact = policy.availableWidthDp / LocalDensity.current.fontScale < 240f
+        Row(Modifier.fillMaxWidth().padding(top = 8.dp).clip(RoundedCornerShape(14.dp))
+            .background(MaterialTheme.colorScheme.surface)
+            .clickable(onClick = onHistory).heightIn(min = 56.dp).padding(horizontal = 14.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Icon(Icons.Outlined.Book, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(19.dp))
+            if (!compact) Text("读过的帖子会出现在这里", modifier = Modifier.weight(1f),
+                color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+            Text("阅读记录", color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.labelMedium)
+            if (compact) {
+                Spacer(Modifier.weight(1f))
+                Icon(Icons.Filled.KeyboardArrowRight, null, tint = MaterialTheme.colorScheme.primary)
+            }
+        }
         return
     }
+    SectionHeading("继续阅读", "阅读记录", onHistory)
     val wide = policy.availableWidthDp >= 840f
     val shape = RoundedCornerShape(if (comfortable) 20.dp else 19.dp)
-    Box(Modifier.fillMaxWidth().heightIn(min = if (comfortable) 165.dp else if (wide) 123.dp else 145.dp)
-        .shadow(8.dp, shape, ambientColor = Color(0x30385D90), spotColor = Color(0x20385D90))
+    Box(Modifier.fillMaxWidth().heightIn(min = if (comfortable) 152.dp else 124.dp)
+        .shadow(3.dp, shape, ambientColor = Color(0x30385D90), spotColor = Color(0x20385D90))
         .clip(shape)
-        .background(Brush.linearGradient(listOf(Color(0xFF364C73), Color(0xFF7084B0), Color(0xFFA8B9D5))))
-        .clickable { onOpen(history.tid) }) {
+        .background(Brush.linearGradient(listOf(Color(0xFF233B63), Color(0xFF365885), Color(0xFF446496))))
+        .clickable(role = Role.Button, onClickLabel = "继续阅读") { onOpen(history.tid) }) {
         Box(Modifier.matchParentSize()) {
             Box(Modifier.align(Alignment.BottomEnd).offset(x = 47.dp, y = 78.dp)
                 .rotate(24f).size(206.dp)
-                .border(23.dp, Color.White.copy(alpha = 0.11f), RoundedCornerShape(52.dp)))
+                .border(23.dp, Color.White.copy(alpha = 0.06f), RoundedCornerShape(52.dp)))
         }
         Column(Modifier.fillMaxWidth().padding(if (comfortable) 20.dp else 16.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Icon(Icons.Outlined.Book, contentDescription = null,
                     tint = Color.White.copy(alpha = 0.88f), modifier = Modifier.size(17.dp))
-                Text("上次看到这里", fontSize = if (comfortable) 12.sp else 11.sp,
-                    lineHeight = if (comfortable) 16.sp else 14.sp,
-                    color = Color.White.copy(alpha = 0.88f),
-                    modifier = Modifier.padding(start = 7.dp).weight(1f))
+                Text(if (history.lastFloor > 0) "上次读到" else "最近阅读",
+                    fontSize = 12.sp, lineHeight = 16.sp, color = Color.White,
+                    modifier = Modifier.padding(start = 7.dp))
                 if (history.lastFloor > 0) Text("第 ${history.lastFloor} 楼",
-                    fontSize = 11.sp, lineHeight = 14.sp,
-                    color = Color.White.copy(alpha = 0.83f))
+                    modifier = Modifier.padding(start = 4.dp), fontSize = 12.sp,
+                    lineHeight = 16.sp, fontWeight = FontWeight.SemiBold, color = Color.White)
             }
             Text(history.title.ifBlank { "（无标题）" },
                 fontSize = if (comfortable) 21.sp else if (wide) 18.sp else 20.sp,
@@ -320,9 +362,9 @@ private fun ContinueReading(history: HistoryEntity?, onOpen: (String) -> Unit, o
                 color = Color.White, modifier = Modifier.padding(top = if (wide) 12.dp else 11.dp))
             Row(Modifier.fillMaxWidth().padding(top = if (wide) 10.dp else 8.dp),
                 horizontalArrangement = Arrangement.End) {
-                Text("继续阅读  →", fontSize = if (comfortable) 12.sp else 11.sp,
+                Text("继续阅读  →", fontSize = 13.sp, fontWeight = FontWeight.Medium,
                     lineHeight = if (comfortable) 16.sp else 14.sp,
-                    color = Color.White.copy(alpha = 0.88f))
+                    color = Color.White)
             }
         }
     }
@@ -335,43 +377,42 @@ private fun BoardSection(
 ) {
     val comfortable = LocalV8LayoutPolicy.current.mediumComfortTypography
     SectionHeading(if (favoriteBased) "常逛版块" else "浏览版块", "全部版块", onAll)
-    boards.chunked(if (fourColumns) 4 else 2).forEachIndexed { rowIndex, row ->
+    val columns = when {
+        fourColumns -> 4
+        LocalV8LayoutPolicy.current.availableWidthDp / LocalDensity.current.fontScale < 250f -> 1
+        else -> 2
+    }
+    boards.chunked(columns).forEach { row ->
+        val hasDescriptions = row.any { it.info.isNotBlank() }
         Row(Modifier.fillMaxWidth().padding(bottom = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            row.forEachIndexed { columnIndex, board ->
-                val symbol = when ((rowIndex * (if (fourColumns) 4 else 2) + columnIndex) % 4) {
-                    0 -> Icons.Outlined.Devices
-                    1 -> Icons.Outlined.SportsEsports
-                    2 -> Icons.Outlined.Lightbulb
-                    else -> Icons.Outlined.Code
-                }
+            row.forEach { board ->
                 Surface(onClick = { onOpen(board) }, modifier = Modifier.weight(1f)
                     .heightIn(min = if (fourColumns) 96.dp else if (comfortable) 88.dp else 63.dp)
                     .testTag("discover-board-card-${board.fid}"),
                     shape = RoundedCornerShape(15.dp), color = MaterialTheme.colorScheme.surface,
                     border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)) {
                     val icon: @Composable () -> Unit = {
-                        if (board.iconUrl != null) AsyncImage(board.iconUrl, contentDescription = null,
-                            modifier = Modifier.size(if (fourColumns) 28.dp else 27.dp)
-                                .testTag("discover-board-icon-${board.fid}"))
-                        else Icon(symbol, contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(if (fourColumns) 28.dp else 27.dp)
-                                .testTag("discover-board-icon-${board.fid}"))
+                        val size = Modifier.size(if (fourColumns) 34.dp else 30.dp)
+                            .testTag("discover-board-icon-${board.fid}")
+                        ForumArtwork(board.iconUrl, size)
                     }
                     if (fourColumns) {
+                        // An empty line and a CJK subtitle have different font metrics.
+                        // Anchor the icon instead of measuring or fabricating missing text.
                         Column(Modifier.fillMaxWidth().heightIn(min = 96.dp)
-                            .padding(horizontal = 3.dp, vertical = 9.dp)
+                            .padding(start = 3.dp, end = 3.dp, top = 12.dp,
+                                bottom = if (hasDescriptions) 8.dp else 12.dp)
                             .testTag("discover-board-content-${board.fid}"),
-                            verticalArrangement = Arrangement.Center,
+                            verticalArrangement = if (hasDescriptions) Arrangement.Top else Arrangement.Center,
                             horizontalAlignment = Alignment.CenterHorizontally) {
                             icon()
-                            Text(board.name, modifier = Modifier.padding(top = 4.dp),
-                                fontSize = 13.sp, lineHeight = 16.sp, maxLines = 1,
+                            Text(board.name, modifier = Modifier.padding(top = 5.dp),
+                                fontSize = 14.sp, lineHeight = 20.sp, maxLines = 1,
+                                fontWeight = FontWeight.Medium,
                                 overflow = TextOverflow.Ellipsis)
                             if (board.info.isNotBlank()) Text(board.info,
-                                modifier = Modifier.padding(top = 4.dp),
-                                fontSize = 11.sp, lineHeight = 14.sp,
-                                color = MaterialTheme.colorScheme.outline, maxLines = 1,
+                                fontSize = 11.sp, lineHeight = 13.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1,
                                 overflow = TextOverflow.Ellipsis)
                         }
                     } else {
@@ -381,13 +422,13 @@ private fun BoardSection(
                             horizontalArrangement = Arrangement.spacedBy(if (comfortable) 13.dp else 9.dp)) {
                             icon()
                             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                Text(board.name, fontSize = if (comfortable) 15.sp else 13.sp,
-                                    lineHeight = if (comfortable) 20.sp else 17.sp,
+                                Text(board.name, fontSize = if (comfortable) 15.sp else 14.sp,
+                                    lineHeight = 20.sp, fontWeight = FontWeight.Medium,
                                     maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 if (board.info.isNotBlank()) Text(board.info,
                                     fontSize = if (comfortable) 12.sp else 11.sp,
                                     lineHeight = if (comfortable) 16.sp else 14.sp,
-                                    color = MaterialTheme.colorScheme.outline,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     maxLines = 1, overflow = TextOverflow.Ellipsis)
                             }
                             Icon(Icons.Filled.KeyboardArrowRight, contentDescription = null,
@@ -397,38 +438,51 @@ private fun BoardSection(
                     }
                 }
             }
-            repeat((if (fourColumns) 4 else 2) - row.size) { Spacer(Modifier.weight(1f)) }
+            repeat(columns - row.size) { Spacer(Modifier.weight(1f)) }
         }
     }
 }
 
-@Composable
-private fun DiscussionGroup(
-    items: List<ThreadItem>, comfortable: Boolean, onOpen: (ThreadItem) -> Unit
+private fun LazyListScope.discussionSection(
+    state: DiscoverState.Ready, comfortable: Boolean, onAll: () -> Unit, onRefresh: () -> Unit,
+    onOpen: (ThreadItem) -> Unit, login: (() -> Unit)?
 ) {
-    Surface(color = MaterialTheme.colorScheme.surface,
-        shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth(),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)) {
+    item(key = "discussion-heading") {
         Column {
-            items.forEachIndexed { index, item ->
-                DiscussionRow(item, comfortable) { onOpen(item) }
-                if (index < items.lastIndex) HorizontalDivider(
-                    modifier = Modifier.padding(horizontal = 16.dp),
-                    color = MaterialTheme.colorScheme.outlineVariant)
-            }
+            SectionHeading("正在讨论", if (state.discussionRestricted()) "其他版块" else "查看全部",
+                onAll, onRefresh.takeIf { state.discussions.isNotEmpty() }, state.discussionLoading)
+            DiscussionStatus(state, onRefresh, login)
+        }
+    }
+    val topics = state.discussions.asSequence().filter { it.tid.isNotBlank() }
+        .distinctBy { it.tid }.take(16).toList()
+    itemsIndexed(topics, key = { _, row -> "discussion:${row.tid}" }, contentType = { _, _ -> "discussion" }) { index, item ->
+        val edge = when {
+            topics.size == 1 -> Modifier.clip(RoundedCornerShape(16.dp))
+            index == 0 -> Modifier.clip(RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp))
+            index == topics.lastIndex -> Modifier.clip(RoundedCornerShape(bottomStart = 16.dp, bottomEnd = 16.dp))
+            else -> Modifier
+        }
+        Column(edge.background(MaterialTheme.colorScheme.surface)) {
+            DiscussionRow(item, comfortable) { onOpen(item) }
+            if (index < topics.lastIndex) HorizontalDivider(
+                modifier = Modifier.padding(horizontal = 16.dp),
+                color = MaterialTheme.colorScheme.outlineVariant)
         }
     }
 }
+
+private val discussionPalette = listOf(
+    Color(0xFFDEEBFF) to Color(0xFF30578F),
+    Color(0xFFFFE5DD) to Color(0xFF8C4435),
+    Color(0xFFE8DFF7) to Color(0xFF644591),
+    Color(0xFFDCEFE5) to Color(0xFF28604B)
+)
 
 @Composable
 private fun DiscussionRow(item: ThreadItem, comfortable: Boolean, onOpen: () -> Unit) {
-    val palette = listOf(
-        Color(0xFFDEEBFF) to Color(0xFF426CAE),
-        Color(0xFFFFE5DD) to Color(0xFFBB715E),
-        Color(0xFFE8DFF7) to Color(0xFF8367B2),
-        Color(0xFFDCEFE5) to Color(0xFF478B72)
-    )
-    val color = palette[(item.tid.hashCode() and Int.MAX_VALUE) % palette.size]
+    val color = discussionPalette[(item.tid.hashCode() and Int.MAX_VALUE) % discussionPalette.size]
+    val author = remember(item.author) { formatAuthorName(item.author).ifBlank { "匿名" } }
     Row(Modifier.fillMaxWidth().clickable(onClick = onOpen)
         .padding(horizontal = if (comfortable) 18.dp else 14.dp,
             vertical = if (comfortable) 17.dp else 14.dp),
@@ -436,42 +490,45 @@ private fun DiscussionRow(item: ThreadItem, comfortable: Boolean, onOpen: () -> 
         verticalAlignment = Alignment.Top) {
         Box(Modifier.size(if (comfortable) 34.dp else 30.dp)
             .background(color.first, CircleShape), contentAlignment = Alignment.Center) {
-            Text(formatAuthorName(item.author).firstOrNull()?.toString() ?: "?",
+            Text(author.take(Character.charCount(author.codePointAt(0))),
                 fontSize = if (comfortable) 14.sp else 12.sp,
                 lineHeight = if (comfortable) 18.sp else 16.sp,
                 fontWeight = FontWeight.SemiBold, color = color.second)
         }
         Column(Modifier.weight(1f)) {
             Text(item.subject.ifBlank { "（无标题）" },
-                fontSize = if (comfortable) 15.5.sp else 14.sp,
-                lineHeight = if (comfortable) 22.sp else 19.sp,
+                fontSize = if (comfortable) 16.sp else 15.sp,
+                lineHeight = if (comfortable) 23.sp else 22.sp,
                 fontWeight = FontWeight.Medium,
                 maxLines = 2, overflow = TextOverflow.Ellipsis)
             Row(Modifier.fillMaxWidth().padding(top = 7.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text("${formatAuthorName(item.author)} · ${formatRelative(item.lastPostDate)}",
+                Text("$author · ${formatRelative(item.lastPostDate)}",
                     fontSize = 12.sp, lineHeight = 16.sp,
-                    color = MaterialTheme.colorScheme.outline,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1, overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f))
                 Icon(Icons.Outlined.ChatBubbleOutline, contentDescription = null,
                     tint = MaterialTheme.colorScheme.outline, modifier = Modifier.size(12.dp))
-                Text(" ${item.replies}", fontSize = 11.sp, lineHeight = 15.sp,
-                    color = MaterialTheme.colorScheme.outline)
+                Text(" ${item.replies}", fontSize = 12.sp, lineHeight = 16.sp,
+                    modifier = Modifier.clearAndSetSemantics { contentDescription = "${item.replies} 条回复" },
+                    color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
     }
 }
 
 @Composable
-private fun InlineState(message: String, retry: (() -> Unit)? = null) {
+private fun InlineState(message: String, retry: (() -> Unit)? = null, login: (() -> Unit)? = null) {
     Surface(shape = RoundedCornerShape(15.dp), color = MaterialTheme.colorScheme.surface,
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
         modifier = Modifier.fillMaxWidth()) {
-        Column(Modifier.padding(18.dp)) {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text(message, style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant)
-            if (retry != null) Text("重试", color = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.clickable(onClick = retry).padding(top = 10.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (login != null) Button(onClick = login) { Text("登录 NGA") }
+                if (retry != null) TextButton(onClick = retry) { Text("重试") }
+            }
         }
     }
 }

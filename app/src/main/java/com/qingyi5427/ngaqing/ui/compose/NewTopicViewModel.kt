@@ -14,14 +14,9 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
 import android.util.Log
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.stateIn
@@ -55,24 +50,24 @@ class NewTopicViewModel @Inject constructor(
     val result: StateFlow<String?> = _result.asStateFlow()
     private val _publishSucceeded = MutableStateFlow(false)
     val publishSucceeded: StateFlow<Boolean> = _publishSucceeded.asStateFlow()
-    @Volatile private var session: RequestPreferences? = null
-    private val draftMutex = Mutex()
-    private var draftJob: Job? = null
-    @Volatile private var draftVersion = 0L
+    private var session: RequestPreferences? = null
+    private var loadJob: Job? = null
+    private var draftVersion = 0L
 
     init {
         loadDraft()
     }
 
     fun loadDraft() {
-        if (_draftLoaded.value) return
-        viewModelScope.launch {
-            val owner = repo.captureSession()
-            session = owner
-            _draftFeedback.value = DraftFeedback.Idle
+        if (_draftLoaded.value || loadJob?.isActive == true) return
+        loadJob = viewModelScope.launch {
+            _draftFeedback.value = DraftFeedback.Loading
             try {
+                val owner = repo.captureSession()
+                session = owner
+                DraftWrites.await(DraftWrites.Destination(repo, owner.uid, draftKey))
                 _draft.value = repo.draft(draftKey, owner)
-                if (_draft.value != null) _draftFeedback.value = DraftFeedback.Restored
+                _draftFeedback.value = if (_draft.value == null) DraftFeedback.Idle else DraftFeedback.Restored
                 _draftLoaded.value = true
             } catch (e: CancellationException) {
                 throw e
@@ -85,8 +80,11 @@ class NewTopicViewModel @Inject constructor(
 
     fun saveDraft(subject: String, content: String, immediate: Boolean = false) {
         if (_publishSucceeded.value || !_draftLoaded.value) return
-        if (subject.isBlank() && content.isBlank() && _draft.value == null &&
-            _draftFeedback.value == DraftFeedback.Idle) return
+        val owner = session ?: return
+        val current = _draft.value
+        if (subject == current?.subject.orEmpty() && content == current?.content.orEmpty() &&
+            _draftFeedback.value != DraftFeedback.SaveFailed &&
+            !(immediate && _draftFeedback.value == DraftFeedback.Saving)) return
         val item = DraftEntity(
             key = draftKey,
             kind = "new",
@@ -97,17 +95,11 @@ class NewTopicViewModel @Inject constructor(
         )
         _draft.value = item.takeUnless { subject.isBlank() && content.isBlank() }
         _draftFeedback.value = DraftFeedback.Saving
-        draftJob?.cancel()
         val version = ++draftVersion
-        draftJob = draftScope.launch {
-            if (!immediate) delay(300)
-            val owner = session ?: return@launch
+        DraftWrites.enqueue(DraftWrites.Destination(repo, owner.uid, draftKey), immediate) {
             try {
-                draftMutex.withLock {
-                    if (version != draftVersion) return@withLock
-                    if (subject.isBlank() && content.isBlank()) repo.deleteDraft(draftKey, owner)
-                    else repo.saveDraft(item, owner)
-                }
+                if (subject.isBlank() && content.isBlank()) repo.deleteDraft(draftKey, owner)
+                else repo.saveDraft(item, owner)
                 withContext(Dispatchers.Main.immediate) {
                     if (version == draftVersion) {
                         _draftFeedback.value = if (_draft.value == null) DraftFeedback.Idle else DraftFeedback.Saved
@@ -124,8 +116,16 @@ class NewTopicViewModel @Inject constructor(
         }
     }
 
+    fun flushDraft() {
+        if (_draftFeedback.value == DraftFeedback.Saving || _draftFeedback.value == DraftFeedback.SaveFailed) {
+            val latest = _draft.value
+            saveDraft(latest?.subject.orEmpty(), latest?.content.orEmpty(), immediate = true)
+        }
+    }
+
     fun publish(subject: String, content: String) {
-        if (_publishing.value || subject.isBlank() || content.isBlank()) return
+        if (!_draftLoaded.value || _publishing.value || _publishSucceeded.value ||
+            subject.isBlank() || content.isBlank()) return
         _publishing.value = true
         _result.value = null
         _publishSucceeded.value = false
@@ -145,11 +145,10 @@ class NewTopicViewModel @Inject constructor(
                 session = owner
             )
             response.onSuccess {
-                draftJob?.cancel()
                 draftVersion++
-                draftJob = draftScope.launch {
+                DraftWrites.enqueue(DraftWrites.Destination(repo, owner.uid, draftKey), immediate = true) {
                     try {
-                        draftMutex.withLock { repo.deleteDraft(draftKey, owner) }
+                        repo.deleteDraft(draftKey, owner)
                     } catch (e: CancellationException) {
                         throw e
                     } catch (e: Exception) {
@@ -168,9 +167,4 @@ class NewTopicViewModel @Inject constructor(
     }
 
     fun consumeResult() { _result.value = null }
-
-    private companion object {
-        // Complete the final bounded draft write even when navigation clears this ViewModel.
-        val draftScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    }
 }

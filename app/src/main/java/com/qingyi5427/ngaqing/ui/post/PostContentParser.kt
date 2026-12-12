@@ -32,8 +32,14 @@ enum class MediaKind { Video, Audio, External }
 data class PostRenderData(
     val body: List<PostBlock>,
     val signature: List<PostBlock>,
-    val comments: List<List<PostBlock>>
-)
+    val comments: List<List<PostBlock>>,
+    val replyTarget: PostReplyTarget? = null
+) {
+    // Prepared alongside parsing. Reused when more floors arrive or the reader recomposes.
+    internal val openingChunks = if (body.size >= 20 && (replyTarget == null || replyTarget.floor == 0)) {
+        body.chunked(4)
+    } else emptyList()
+}
 
 @Immutable
 data class PostReplyTarget(val refName: String, val floor: Int)
@@ -49,12 +55,39 @@ data class PostReplyTarget(val refName: String, val floor: Int)
  * - 未知 HTML 标签剥除，常见实体解码。
  */
 object PostContentParser {
+    fun parse(
+        content: String,
+        users: Map<String, String> = emptyMap(),
+        replyTargets: Map<String, PostReplyTarget> = emptyMap()
+    ): List<PostBlock> = parse(content, users, replyTargets::get)
+
+    internal fun parse(
+        content: String,
+        users: Map<String, String>,
+        replyTarget: (String) -> PostReplyTarget?
+    ): List<PostBlock> {
+        if (content.isEmpty()) return emptyList()
+        // Plain replies need no HTML or BBCode patterns, even on the first read.
+        if ('[' !in content && '<' !in content && '\u0001' !in content &&
+            (':' !in content || '/' !in content)) {
+            return listOf(PostBlock.Text(cleanPlainText(content)))
+        }
+        return PostMarkupParser.parse(content, users, replyTarget)
+    }
+}
+
+private object PostMarkupParser {
 
     private const val REPLY_TO_PATTERN =
         """(?:\[b\]\s*)?Reply\s+to\s+\[pid=(\d+),(\d+),(\d+)\](?:Reply)?\[/pid\]\s*""" +
             """Post\s+by\s+\[uid=(\d+)\]([\s\S]*?)\[/uid\]\s*""" +
             """(?:\([^)]+\))?(?:\s*\[/b\])?"""
-    private val REPLY_TO_RE = Regex(REPLY_TO_PATTERN, RegexOption.IGNORE_CASE)
+    private val ESCAPED_COLON_RE = Regex("""(?i)\b(https?)\\://""")
+    private val ESCAPED_SLASH_RE = Regex("""(?i)\b(https?):\\/\\/""")
+    private val LIST_RE = Regex("""\[/?list(?:=[^\]]*)?\]""", RegexOption.IGNORE_CASE)
+    private val TABLE_FORMAT_RE = Regex(
+        """\[/?(?:b|del|color|size|font|align|u|i)(?:=[^\]]*)?\]""", RegexOption.IGNORE_CASE
+    )
     private val QUOTE_RE = Regex("""\[quote(?:x)?\]([\s\S]*?)\[/quote(?:x)?\]""", RegexOption.IGNORE_CASE)
     private val PID_FLOOR_RE = Regex("""\[pid=\d+,tid=\d+(?:,reply=(\d+))?\]""")
     private val PID_BLOCK_RE = Regex("""\[pid=\d+,tid=\d+(?:,reply=\d+)?\](?:Reply)?\[/pid\]""")
@@ -63,8 +96,6 @@ object PostContentParser {
     private val META_TAG_RE = Regex("""\[(?:uid|tid|fid|stid|pid)=[^\]]*\]""", RegexOption.IGNORE_CASE)
     private val SMILE_RE = Regex("""\[s:([^:\]]+):([^:\]]+)\]""")
     private val IMG_BB_RE = Regex("""\[img(?:=[0-9]+,[0-9]+)?\]([^\[\]]+)\[/img\]""", RegexOption.IGNORE_CASE)
-    private val BOLD_RE = Regex("""\[b\]([\s\S]*?)\[/b\]""", RegexOption.IGNORE_CASE)
-    private val DEL_RE = Regex("""\[del\]([\s\S]*?)\[/del\]""", RegexOption.IGNORE_CASE)
     private val URL_RE = Regex("""\[url=([^\]]+)\]([\s\S]*?)\[/url\]""", RegexOption.IGNORE_CASE)
     private val URL_PLAIN_RE = Regex("""\[url\]([\s\S]*?)\[/url\]""", RegexOption.IGNORE_CASE)
     private val FLASH_RE = Regex(
@@ -135,18 +166,18 @@ object PostContentParser {
 
     fun parse(
         content: String,
-        users: Map<String, String> = emptyMap(),
-        replyTargets: Map<String, PostReplyTarget> = emptyMap()
+        users: Map<String, String>,
+        replyTargets: (String) -> PostReplyTarget?
     ): List<PostBlock> {
         var s = content
-            .replace(Regex("""(?i)\b(https?)\\://"""), "$1://")
-            .replace(Regex("""(?i)\b(https?):\\/\\/"""), "$1://")
-            .replace(Regex("""\[\*\]""", RegexOption.IGNORE_CASE), "\n• ")
-            .replace(Regex("""\[/?list(?:=[^\]]*)?\]""", RegexOption.IGNORE_CASE), "")
+        if ('\\' in s) {
+            s = s.replace(ESCAPED_COLON_RE, "$1://").replace(ESCAPED_SLASH_RE, "$1://")
+        }
+        if ('[' in s) s = s.replace("[*]", "\n• ").replace(LIST_RE, "")
         // HTML <img> 归一为统一标记
-        s = HTML_IMG_RE.replace(s) { m -> "$IMG_MARK${extractImgUrl(m.value)}$IMG_MARK" }
+        if ('<' in s) s = HTML_IMG_RE.replace(s) { m -> "$IMG_MARK${extractImgUrl(m.value)}$IMG_MARK" }
         // BBCode [img] 归一
-        s = IMG_BB_RE.replace(s) { m -> "$IMG_MARK${m.groupValues[1].trim()}$IMG_MARK" }
+        if ('[' in s) s = IMG_BB_RE.replace(s) { m -> "$IMG_MARK${m.groupValues[1].trim()}$IMG_MARK" }
         // 兜底：裸 IMG 标记里再统一
         return parseInner(s, users, replyTargets, bold = false, strike = false)
     }
@@ -154,20 +185,29 @@ object PostContentParser {
     private fun parseInner(
         input: String,
         users: Map<String, String>,
-        replyTargets: Map<String, PostReplyTarget>,
+        replyTargets: (String) -> PostReplyTarget?,
         bold: Boolean,
         strike: Boolean
     ): List<PostBlock> {
         val out = mutableListOf<PostBlock>()
         var pos = 0
-        for (m in COMBINED_RE.findAll(input)) {
-            if (m.range.first > pos) {
-                out += PostBlock.Text(cleanText(input.substring(pos, m.range.first)), bold, strike)
+        // One matcher and cursor per input. Only the reply-header alternative has capture groups.
+        val m = COMBINED_RE.toPattern().matcher(input)
+        while (m.find()) {
+            if (m.start() > pos) {
+                out += PostBlock.Text(cleanText(input.substring(pos, m.start())), bold, strike)
             }
-            val v = m.value
+            pos = m.end()
+            if (m.start(1) >= 0) {
+                val target = replyTargets(m.group(1)!!)
+                val uid = m.group(4)!!
+                val name = decodeEntities(m.group(5)!!).trim()
+                // The legacy header's third number is a page. Only PID resolves the floor.
+                out += PostBlock.ReplyTo(name.ifEmpty { target?.refName ?: users[uid] ?: uid }, target?.floor)
+                continue
+            }
+            val v = m.group()!!
             when {
-                v.contains("Reply to", ignoreCase = true) ->
-                    renderReplyTo(v, users, replyTargets)?.let(out::add)
                 v.startsWith("[collapse", ignoreCase = true) ->
                     out += renderCollapse(v, users, replyTargets)
                 v.startsWith("[code", ignoreCase = true) -> {
@@ -186,12 +226,10 @@ object PostContentParser {
                     }
                 }
                 v.startsWith("[b]", ignoreCase = true) -> {
-                    val bm = BOLD_RE.find(v)
-                    if (bm != null) out += parseInner(bm.groupValues[1], users, replyTargets, true, strike)
+                    out += parseInner(v.substring(3, v.length - 4), users, replyTargets, true, strike)
                 }
                 v.startsWith("[del]", ignoreCase = true) -> {
-                    val dm = DEL_RE.find(v)
-                    if (dm != null) out += parseInner(dm.groupValues[1], users, replyTargets, bold, true)
+                    out += parseInner(v.substring(5, v.length - 6), users, replyTargets, bold, true)
                 }
                 v.startsWith("[url", ignoreCase = true) -> {
                     val assigned = URL_RE.find(v)
@@ -257,7 +295,6 @@ object PostContentParser {
                     if (im != null) out += parseInner(im.groupValues[1], users, replyTargets, bold, strike)
                 }
             }
-            pos = m.range.last + 1
         }
         if (pos < input.length) out += PostBlock.Text(cleanText(input.substring(pos)), bold, strike)
         return out
@@ -323,26 +360,10 @@ object PostContentParser {
         return PostBlock.Link("打开嵌入链接", url)
     }
 
-    private fun renderReplyTo(
-        reply: String,
-        users: Map<String, String>,
-        replyTargets: Map<String, PostReplyTarget>
-    ): PostBlock.ReplyTo? {
-        val match = REPLY_TO_RE.find(reply) ?: return null
-        val target = replyTargets[match.groupValues[1]]
-        val uid = match.groupValues[4]
-        val inlineName = decodeEntities(match.groupValues[5]).trim()
-        return PostBlock.ReplyTo(
-            refName = inlineName.ifEmpty { target?.refName ?: users[uid] ?: uid },
-            // pid 的第三个参数是页码，不是楼层；楼层只能由目标帖子的 PID 映射得到。
-            floor = target?.floor
-        )
-    }
-
     private fun renderCollapse(
         collapse: String,
         users: Map<String, String>,
-        replyTargets: Map<String, PostReplyTarget>
+        replyTargets: (String) -> PostReplyTarget?
     ): PostBlock.Collapse {
         val match = COLLAPSE_RE.find(collapse)
             ?: return PostBlock.Collapse(title = null, blocks = emptyList())
@@ -371,22 +392,20 @@ object PostContentParser {
     }
 
     private fun cleanTableCell(cell: String): String {
+        if ('[' !in cell && '<' !in cell) return cleanPlainText(cell).trim()
         var text = BR_RE.replace(cell, "\n")
         text = URL_RE.replace(text) { it.groupValues[2] }
         text = URL_PLAIN_RE.replace(text) { it.groupValues[1] }
         text = SMILE_RE.replace(text) { "[表情:${it.groupValues[2]}]" }
         text = IMG_BB_RE.replace(text, "[图片]")
-        text = Regex(
-            """\[/?(?:b|del|color|size|font|align|u|i)(?:=[^\]]*)?\]""",
-            RegexOption.IGNORE_CASE
-        ).replace(text, "")
+        text = TABLE_FORMAT_RE.replace(text, "")
         return cleanText(text).trim()
     }
 
     private fun renderQuote(
         quote: String,
         users: Map<String, String>,
-        replyTargets: Map<String, PostReplyTarget>
+        replyTargets: (String) -> PostReplyTarget?
     ): PostBlock.Quote {
         val m = QUOTE_RE.find(quote) ?: return PostBlock.Quote(emptyList())
         val inner = m.groupValues[1]
@@ -413,30 +432,34 @@ object PostContentParser {
     }
 
     private fun cleanText(s: String): String {
-        var t = ANY_TAG_RE.replace(s, "")
+        var t = if ('<' in s) ANY_TAG_RE.replace(s, "") else s
         // NGA 的历史正文常混有只负责展示的 BBCode。当前原生渲染器不复刻
         // 任意字号/颜色，但也不应把这些标记当正文展示给用户。
-        t = PRESENTATION_TAG_RE.replace(t, "")
-        t = decodeEntities(t)
-        // 零宽空格常由 NGA 编辑器插入用于占位，不应影响换行或被复制出来。
-        t = t.replace("\u200B", "")
-        return t
+        if ('[' in t) t = PRESENTATION_TAG_RE.replace(t, "")
+        return cleanPlainText(t)
     }
+}
 
-    private fun decodeEntities(source: String): String {
-        var text = source.replace("&nbsp;", " ").replace("&amp;", "&")
-            .replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"")
-            .replace("&#39;", "'")
-        text = Regex("""&#(?:x([0-9a-fA-F]+)|(\d+));""").replace(text) { match ->
-            val codePoint = match.groupValues[1].takeIf(String::isNotEmpty)?.toIntOrNull(16)
-                ?: match.groupValues[2].toIntOrNull()
-            if (codePoint != null && Character.isValidCodePoint(codePoint)) {
-                String(Character.toChars(codePoint))
-            } else {
-                match.value
-            }
+private fun cleanPlainText(source: String): String {
+    val text = decodeEntities(source)
+    return if ('\u200B' in text) text.replace("\u200B", "") else text
+}
+
+private val numericEntity by lazy { Regex("""&#(?:x([0-9a-fA-F]+)|(\d+));""") }
+
+private fun decodeEntities(source: String): String {
+    if ('&' !in source) return source
+    val text = source.replace("&nbsp;", " ").replace("&amp;", "&")
+        .replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"")
+        .replace("&#39;", "'")
+    if ("&#" !in text) return text
+    return numericEntity.replace(text) { match ->
+        val codePoint = match.groupValues[1].takeIf(String::isNotEmpty)?.toIntOrNull(16)
+            ?: match.groupValues[2].toIntOrNull()
+        if (codePoint != null && Character.isValidCodePoint(codePoint)) {
+            String(Character.toChars(codePoint))
+        } else {
+            match.value
         }
-        return text
     }
-
 }

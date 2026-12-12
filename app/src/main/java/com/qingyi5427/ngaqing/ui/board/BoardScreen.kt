@@ -21,7 +21,6 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.navigationBarsPadding
-import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.safeDrawing
@@ -36,7 +35,6 @@ import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.DragHandle
 import androidx.compose.material.icons.filled.Search
-import androidx.compose.material.icons.outlined.Forum
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -45,6 +43,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
@@ -69,7 +68,6 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.nestedscroll.nestedScroll
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
@@ -78,6 +76,8 @@ import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.CustomAccessibilityAction
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -87,7 +87,6 @@ import androidx.compose.ui.zIndex
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavHostController
-import coil.compose.AsyncImage
 import com.qingyi5427.ngaqing.data.model.Board
 import com.qingyi5427.ngaqing.data.model.BoardGroup
 import com.qingyi5427.ngaqing.ui.Routes
@@ -95,12 +94,12 @@ import com.qingyi5427.ngaqing.ui.scrollToItemWithMotion
 import com.qingyi5427.ngaqing.ui.adaptive.LocalV8LayoutPolicy
 import com.qingyi5427.ngaqing.ui.adaptive.decideV8LayoutPolicy
 import com.qingyi5427.ngaqing.ui.chrome.AppBottomBar
+import com.qingyi5427.ngaqing.ui.chrome.EditorialPageTitle
 import com.qingyi5427.ngaqing.ui.chrome.EditorialRootTopBar
 import com.qingyi5427.ngaqing.ui.chrome.LocalRootNavigationRail
 import com.qingyi5427.ngaqing.ui.chrome.rememberScrollDockState
+import com.qingyi5427.ngaqing.ui.chrome.rootDockClearance
 import com.qingyi5427.ngaqing.ui.design.NgaStatePanel
-import com.qingyi5427.ngaqing.ui.design.NgaBackdropScope
-import com.qingyi5427.ngaqing.ui.design.ngaBackdropSource
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 
@@ -141,7 +140,6 @@ fun BoardScreen(
             )
         }
     }
-    NgaBackdropScope {
     Box(
         Modifier.fillMaxSize()
             .then(if (hasDock) Modifier.nestedScroll(dockState.nestedScrollConnection) else Modifier)
@@ -151,15 +149,20 @@ fun BoardScreen(
     Column(Modifier.fillMaxSize()
         .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))) {
         if (showBottomBar) {
-            EditorialRootTopBar(nav, Routes.BOARDS, "版块目录",
-                Modifier.padding(horizontal = if (LocalV8LayoutPolicy.current.availableWidthDp >= 600f)
-                    34.dp else 20.dp))
-            BoardPageIntro { nav.navigate(Routes.searchRoute(null)) }
+            val margin = boardMargin(LocalV8LayoutPolicy.current.availableWidthDp)
+            EditorialRootTopBar(nav, Routes.BOARDS, "版块目录", Modifier.padding(horizontal = margin))
+            BoardPageIntro(margin) { nav.navigate(Routes.searchRoute(null)) }
         } else BoardCompactTopBar { nav.navigate(Routes.searchRoute(null)) }
+        if ((state as? BoardUiState.Success)?.refreshFailed == true) {
+            TextButton(onClick = viewModel::refresh,
+                enabled = !isRefreshing, modifier = Modifier.fillMaxWidth()) {
+                Text(if (isRefreshing) "正在更新版块…" else "版块未更新，已保留原列表 · 重试")
+            }
+        }
         PullToRefreshBox(
             isRefreshing = isRefreshing,
             onRefresh = viewModel::refresh,
-            modifier = Modifier.weight(1f).ngaBackdropSource()
+            modifier = Modifier.weight(1f)
         ) {
             when (val current = state) {
                 is BoardUiState.Loading -> Box(
@@ -187,42 +190,35 @@ fun BoardScreen(
         AppBottomBar(nav, Routes.BOARDS, visible = dockState.visible)
     }
     }
-    }
+}
+
+private fun boardMargin(width: Float): Dp = when {
+    width >= 600f -> 34.dp
+    width >= 360f -> 20.dp
+    else -> 16.dp
 }
 
 @Composable
-private fun BoardPageIntro(onSearch: () -> Unit) {
-    val comfortable = LocalV8LayoutPolicy.current.mediumComfortTypography
-    val margin = if (LocalV8LayoutPolicy.current.availableWidthDp >= 600f) 34.dp else 20.dp
+private fun BoardPageIntro(margin: Dp, onSearch: () -> Unit) {
+    val policy = LocalV8LayoutPolicy.current
+    val comfortable = policy.mediumComfortTypography
+    val compact = policy.compactHeight
     Column(Modifier.fillMaxWidth().testTag("board-directory-root-header")
         .padding(horizontal = margin)
-        .padding(top = if (comfortable) 14.dp else 11.dp, bottom = 16.dp)) {
-        Text("COMMUNITY  ·  NGA QING", fontSize = 11.sp, lineHeight = 15.sp,
-            fontWeight = FontWeight.SemiBold, letterSpacing = 1.sp,
-            color = MaterialTheme.colorScheme.onSurfaceVariant)
-        Row(Modifier.padding(top = 7.dp, bottom = 5.dp), verticalAlignment = Alignment.Bottom) {
-            Text("版块", fontSize = if (comfortable) 40.sp else 35.sp,
-                lineHeight = if (comfortable) 46.sp else 42.sp,
-                fontWeight = FontWeight.Medium, color = MaterialTheme.colorScheme.onBackground)
-            Text(".", fontSize = if (comfortable) 40.sp else 35.sp,
-                lineHeight = if (comfortable) 46.sp else 42.sp,
-                fontWeight = FontWeight.Medium, color = MaterialTheme.colorScheme.primary)
-        }
-        Text("按兴趣找到想看的讨论", fontSize = if (comfortable) 13.sp else 12.sp,
-            lineHeight = if (comfortable) 18.sp else 16.sp,
-            color = MaterialTheme.colorScheme.onSurfaceVariant)
-        Row(Modifier.fillMaxWidth().padding(top = 15.dp)
+        .padding(top = if (compact) 2.dp else 8.dp, bottom = if (compact) 0.dp else 6.dp)) {
+        if (!compact) EditorialPageTitle("版块", Modifier.padding(bottom = 14.dp))
+        Row(Modifier.fillMaxWidth()
             .heightIn(min = if (comfortable) 53.dp else 48.dp)
             .clip(RoundedCornerShape(13.dp))
             .background(MaterialTheme.colorScheme.surfaceVariant)
-            .clickable(onClick = onSearch).testTag("board-directory-search")
+            .clickable(role = Role.Button, onClick = onSearch).testTag("board-directory-search")
             .padding(horizontal = 15.dp), verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             Icon(Icons.Filled.Search, contentDescription = null,
-                tint = MaterialTheme.colorScheme.outline, modifier = Modifier.size(19.dp))
-            Text("搜索主题与版块", fontSize = if (comfortable) 15.sp else 13.sp,
-                lineHeight = if (comfortable) 20.sp else 18.sp,
-                color = MaterialTheme.colorScheme.outline)
+                tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(20.dp))
+            Text("搜索主题与版块", fontSize = if (comfortable) 16.sp else 15.sp,
+                lineHeight = 22.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
     }
 }
@@ -253,10 +249,8 @@ private fun BoardList(
     showBottomBar: Boolean,
     rootScreen: Boolean
 ) {
-    val categories = groups.groupBy { it.categoryName }
-    val dockClearance = 96.dp + with(LocalDensity.current) {
-        WindowInsets.navigationBars.getBottom(this).toDp()
-    }
+    val categories = remember(groups) { groups.groupBy { it.categoryName } }
+    val dockClearance = rootDockClearance()
     var collapsed by rememberSaveable { mutableStateOf(emptySet<String>()) }
     val orderedFavoriteBoards = remember { mutableStateOf(favoriteBoards) }
     var draggingFavoriteKey by remember { mutableStateOf<String?>(null) }
@@ -275,27 +269,31 @@ private fun BoardList(
         onFavoriteOrderChanged(moved)
         return true
     }
-    val sections = buildList {
-        var nextIndex = 0
-        if (orderedFavoriteBoards.value.isNotEmpty()) {
-            add(BoardDirectorySection("favorite-boards", "收藏版块", orderedFavoriteBoards.value.size, nextIndex))
-            nextIndex += 1 + if ("favorite-boards" in collapsed) 0 else orderedFavoriteBoards.value.size
-            nextIndex++ // Gap after favorites.
-        }
-        categories.forEach { (categoryName, categoryGroups) ->
-            val categoryKey = "category-$categoryName"
-            val boardCount = categoryGroups.sumOf { it.children.size + if (it.parent == null) 0 else 1 }
-            add(BoardDirectorySection(categoryKey, categoryName, boardCount, nextIndex))
-            nextIndex++
-            if (categoryKey !in collapsed) categoryGroups.forEachIndexed { groupIndex, group ->
-                val groupKey = "group-${group.categoryName}-${group.groupName}"
-                if (group.parent != null || group.groupName != categoryName) nextIndex++
-                if (groupKey !in collapsed) nextIndex += group.children.size
-                if (groupIndex != categoryGroups.lastIndex) nextIndex++
+    val favoriteCount = orderedFavoriteBoards.value.size
+    val sections = remember(categories, favoriteCount, collapsed) {
+        buildList {
+            var nextIndex = 0
+            if (favoriteCount > 0) {
+                add(BoardDirectorySection("favorite-boards", "收藏版块", favoriteCount, nextIndex))
+                nextIndex += 1 + if ("favorite-boards" in collapsed) 0 else favoriteCount
+                nextIndex++ // Gap after favorites.
+            }
+            categories.forEach { (categoryName, categoryGroups) ->
+                val categoryKey = "category-$categoryName"
+                val boardCount = categoryGroups.sumOf { it.children.size + if (it.parent == null) 0 else 1 }
+                add(BoardDirectorySection(categoryKey, categoryName, boardCount, nextIndex))
+                nextIndex++
+                if (categoryKey !in collapsed) categoryGroups.forEachIndexed { groupIndex, group ->
+                    val groupKey = "group-${group.categoryName}-$groupIndex-${group.groupName}"
+                    if (group.parent != null || group.groupName != categoryName) nextIndex++
+                    if (groupKey !in collapsed) nextIndex += group.children.size
+                    if (groupIndex != categoryGroups.lastIndex) nextIndex++
+                }
             }
         }
     }
-    val defaultSectionKey = sections.firstOrNull { section ->
+    val defaultSectionKey = remember(sections, categories, selectedBoardKey, orderedFavoriteBoards.value) {
+        if (selectedBoardKey == null) null else sections.firstOrNull { section ->
             if (section.key == "favorite-boards") orderedFavoriteBoards.value.any {
                 favoriteBoardKey(it) == selectedBoardKey
             } else categories[section.label].orEmpty().any { group ->
@@ -303,11 +301,15 @@ private fun BoardList(
                     group.children.any { favoriteBoardKey(it) == selectedBoardKey }
             }
         }?.key
+    }
     val activeSectionKey by remember(listState, sections, defaultSectionKey) {
         derivedStateOf {
-            val visibleIndexes = listState.layoutInfo.visibleItemsInfo.map { it.index }.toSet()
-            sections.lastOrNull { it.headerIndex in visibleIndexes }?.key
-                ?: sections.lastOrNull { it.headerIndex <= listState.firstVisibleItemIndex }?.key
+            val anchor = when {
+                !listState.canScrollForward && listState.canScrollBackward -> Int.MAX_VALUE
+                !listState.canScrollForward && defaultSectionKey != null -> return@derivedStateOf defaultSectionKey
+                else -> listState.firstVisibleItemIndex
+            }
+            sections.lastOrNull { it.headerIndex <= anchor }?.key
                 ?: defaultSectionKey
         }
     }
@@ -316,6 +318,7 @@ private fun BoardList(
         LocalDensity.current.fontScale)
     CompositionLocalProvider(LocalV8LayoutPolicy provides localPolicy) {
     val wideDirectory = maxWidth >= 720.dp
+    val margin = if (rootScreen) boardMargin(maxWidth.value) else if (maxWidth < 320.dp) 10.dp else 16.dp
     Row(Modifier.fillMaxSize()) {
     if (wideDirectory) {
         BoardDirectoryRail(sections, activeSectionKey) { section ->
@@ -328,8 +331,7 @@ private fun BoardList(
         modifier = Modifier.weight(1f).fillMaxHeight(),
         state = listState,
         contentPadding = PaddingValues(
-            start = if (rootScreen) if (wideDirectory) 34.dp else 20.dp else 10.dp,
-            end = if (rootScreen) if (wideDirectory) 34.dp else 20.dp else 10.dp,
+            start = margin, end = margin,
             bottom = if (showBottomBar) dockClearance else 24.dp)
     ) {
         if (orderedFavoriteBoards.value.isNotEmpty()) {
@@ -337,7 +339,7 @@ private fun BoardList(
             val favoritesExpanded = favoritesKey !in collapsed
             item(key = favoritesKey, contentType = "section-header") {
                 CategoryHeader("收藏版块", favoritesExpanded, count = orderedFavoriteBoards.value.size,
-                    detail = "长按拖动以调整顺序") {
+                    detail = if (favoriteCount > 1) "长按拖动以调整顺序" else null) {
                     collapsed = collapsed.toggle(favoritesKey)
                 }
             }
@@ -355,7 +357,7 @@ private fun BoardList(
                         isChild = false,
                         bottomRounded = orderIndex == orderedFavoriteBoards.value.lastIndex,
                         selected = boardKey == selectedBoardKey,
-                        showDragHandle = true,
+                        showDragHandle = favoriteCount > 1,
                         accessibilityActions = buildList {
                             if (orderIndex > 0) add(CustomAccessibilityAction("上移${board.name}") {
                                 moveFavoriteForAccessibility(boardKey, -1)
@@ -377,7 +379,8 @@ private fun BoardList(
                                 if (dragging) MaterialTheme.colorScheme.surfaceContainerHigh
                                 else Color.Transparent
                             )
-                            .pointerInput(boardKey) {
+                            .pointerInput(boardKey, favoriteCount > 1) {
+                                if (favoriteCount < 2) return@pointerInput
                                 fun finishDrag() {
                                     val finalOrder = orderedFavoriteBoards.value
                                     dragOffset = 0f
@@ -445,7 +448,7 @@ private fun BoardList(
                     }
                 }
             }
-            item(key = "favorite-gap", contentType = "gap") { Box(Modifier.fillMaxWidth().height(20.dp)) }
+            item(key = "favorite-gap", contentType = "gap") { Spacer(Modifier.height(4.dp)) }
         }
         categories.entries.forEachIndexed { categoryIndex, (categoryName, categoryGroups) ->
             val categoryKey = "category-$categoryName"
@@ -458,17 +461,17 @@ private fun BoardList(
             }
 
             if (categoryExpanded) categoryGroups.forEachIndexed { groupIndex, group ->
-                val groupKey = "group-${group.categoryName}-${group.groupName}"
+                val groupKey = "group-${group.categoryName}-$groupIndex-${group.groupName}"
                 val groupExpanded = groupKey !in collapsed
                 val parent = group.parent
                 if (parent != null) {
-                    item(key = "parent-${parent.fid}-${parent.stid.orEmpty()}", contentType = "board-row") {
+                    item(key = "parent-$groupKey-${favoriteBoardKey(parent)}", contentType = "board-row") {
                         BoardRow(
                             board = parent,
                             isChild = false,
                             bottomRounded = !groupExpanded || group.children.isEmpty(),
                             selected = favoriteBoardKey(parent) == selectedBoardKey,
-                            expanded = groupExpanded,
+                            expanded = groupExpanded.takeIf { group.children.isNotEmpty() },
                             onToggle = { collapsed = collapsed.toggle(groupKey) },
                             onClick = { onOpenBoard(parent) }
                         )
@@ -483,7 +486,7 @@ private fun BoardList(
                 }
 
                 if (groupExpanded) group.children.forEachIndexed { boardIndex, board ->
-                    item(key = "board-${board.fid}-${board.stid.orEmpty()}", contentType = "board-row") {
+                    item(key = "board-$groupKey-$boardIndex-${favoriteBoardKey(board)}", contentType = "board-row") {
                         BoardRow(
                             board,
                             isChild = parent != null,
@@ -491,12 +494,6 @@ private fun BoardList(
                             selected = favoriteBoardKey(board) == selectedBoardKey
                         ) {
                             onOpenBoard(board)
-                        }
-                        if (boardIndex != group.children.lastIndex) {
-                            HorizontalDivider(
-                                color = MaterialTheme.colorScheme.outlineVariant,
-                                modifier = Modifier.padding(start = if (parent != null) 98.dp else 76.dp)
-                            )
                         }
                     }
                 }
@@ -578,8 +575,8 @@ private fun CategoryHeader(
             else RoundedCornerShape(16.dp))
         .background(MaterialTheme.colorScheme.surface)) {
         Row(
-            Modifier.fillMaxWidth().heightIn(min = 56.dp)
-                .padding(start = 24.dp, end = 10.dp),
+            Modifier.fillMaxWidth().toggleSection(name, expanded, onToggle)
+                .heightIn(min = 56.dp).padding(horizontal = 16.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Column(Modifier.weight(1f)) {
@@ -595,9 +592,9 @@ private fun CategoryHeader(
                 if (detail != null) Text(detail, style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
-            CollapseButton(expanded, onToggle, name)
+            SectionChevron(expanded)
         }
-        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant,
+        if (expanded) HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant,
             modifier = Modifier.padding(horizontal = 16.dp))
     }
 }
@@ -611,8 +608,9 @@ private fun GroupHeader(name: String, expanded: Boolean, bottomRounded: Boolean,
             .clip(if (bottomRounded) RoundedCornerShape(bottomStart = 16.dp, bottomEnd = 16.dp)
                 else RoundedCornerShape(0.dp))
             .background(MaterialTheme.colorScheme.surface)
+            .toggleSection(name, expanded, onToggle)
             .heightIn(min = 48.dp)
-            .padding(start = 24.dp, end = 10.dp),
+            .padding(horizontal = 16.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Text(
@@ -622,8 +620,21 @@ private fun GroupHeader(name: String, expanded: Boolean, bottomRounded: Boolean,
             color = MaterialTheme.colorScheme.primary,
             modifier = Modifier.weight(1f)
         )
-        CollapseButton(expanded, onToggle, name)
+        SectionChevron(expanded)
     }
+}
+
+private fun Modifier.toggleSection(name: String, expanded: Boolean, onToggle: () -> Unit) =
+    clickable(role = Role.Button, onClick = onToggle).semantics {
+        heading()
+        contentDescription = if (expanded) "收起$name" else "展开$name"
+    }
+
+@Composable
+private fun SectionChevron(expanded: Boolean) {
+    Icon(if (expanded) Icons.Filled.KeyboardArrowDown else Icons.AutoMirrored.Filled.KeyboardArrowRight,
+        contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant,
+        modifier = Modifier.padding(start = 12.dp))
 }
 
 @Composable
@@ -660,8 +671,8 @@ private fun BoardRow(
             .clickable(onClick = onClick)
             .heightIn(min = 64.dp)
             .padding(start = if (LocalV8LayoutPolicy.current.availableWidthDp < 360f)
-                if (isChild) 18.dp else 12.dp else if (isChild) 34.dp else 20.dp,
-                end = if (LocalV8LayoutPolicy.current.availableWidthDp < 360f) 8.dp else 14.dp,
+                if (isChild) 24.dp else 12.dp else if (isChild) 32.dp else 16.dp,
+                end = if (LocalV8LayoutPolicy.current.availableWidthDp < 360f) 8.dp else 16.dp,
                 top = 8.dp, bottom = 8.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
@@ -669,9 +680,9 @@ private fun BoardRow(
         Column(Modifier.weight(1f).padding(start = 12.dp, end = 6.dp)) {
             Text(
                 board.name,
-                fontSize = if (comfortable) 15.sp else if (isChild) 14.sp else 15.sp,
+                fontSize = if (comfortable || !isChild) 16.sp else 15.sp,
                 lineHeight = if (comfortable) 22.sp else 21.sp,
-                fontWeight = if (selected) FontWeight.SemiBold else null,
+                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
                 color = if (selected) colorScheme.onPrimaryContainer else colorScheme.onSurface,
                 maxLines = if (LocalDensity.current.fontScale >= 1.3f) 2 else 1,
                 overflow = TextOverflow.Ellipsis
@@ -724,39 +735,7 @@ private fun Set<String>.toggle(key: String): Set<String> =
 private fun BoardIcon(board: Board, size: Dp) {
     val shape = RoundedCornerShape(if (size > 36.dp) 12.dp else 10.dp)
     val background = MaterialTheme.colorScheme.surfaceVariant
-    val foreground = MaterialTheme.colorScheme.onSurfaceVariant
-
-    Box(
-        Modifier.size(size).clip(shape).background(background),
-        contentAlignment = Alignment.Center
-    ) {
-        if (board.iconUrl != null) {
-            var loaded by remember(board.iconUrl) { mutableStateOf(false) }
-            if (!loaded) BoardIconFallback(foreground)
-            AsyncImage(
-                model = board.iconUrl,
-                contentDescription = null,
-                modifier = Modifier.fillMaxSize().padding(3.dp)
-                    .graphicsLayer { alpha = if (loaded) 1f else 0f },
-                contentScale = ContentScale.Fit,
-                onLoading = { loaded = false },
-                onSuccess = { loaded = true },
-                onError = { loaded = false }
-            )
-        } else {
-            BoardIconFallback(foreground)
-        }
-    }
-}
-
-@Composable
-private fun BoardIconFallback(color: Color) {
-    Icon(
-        imageVector = Icons.Outlined.Forum,
-        contentDescription = null,
-        tint = color,
-        modifier = Modifier.fillMaxSize().padding(8.dp)
-    )
+    ForumArtwork(board.iconUrl, Modifier.size(size).clip(shape).background(background).padding(3.dp))
 }
 
 @Composable

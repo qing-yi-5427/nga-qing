@@ -8,6 +8,7 @@ import com.qingyi5427.ngaqing.data.local.UserPreferences
 import com.qingyi5427.ngaqing.data.remote.LoginHelper
 import com.qingyi5427.ngaqing.data.repository.NgaRepository
 import io.mockk.coEvery
+import io.mockk.coVerify
 import io.mockk.coVerifyOrder
 import io.mockk.every
 import io.mockk.mockk
@@ -21,6 +22,8 @@ import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
 import org.junit.Test
 import org.junit.Assert.assertEquals
 import org.junit.runner.RunWith
@@ -32,6 +35,48 @@ import java.util.concurrent.atomic.AtomicInteger
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [28])
 class ReadingFloorPersistenceTest {
+    // The process-wide history writer runs on Dispatchers.IO, outside runTest's virtual
+    // clock. Keep Main on the test scheduler but give IO a real second to signal completion.
+    private suspend fun <T> CompletableDeferred<T>.awaitHistoryIo(): T =
+        withContext(Dispatchers.Default) { withTimeout(1_000) { this@awaitHistoryIo.await() } }
+
+    @Test fun nativeReaderDoesNotStartWebCookiesAndFallbackRequiresTheSameSession() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        val owner = RequestPreferences("web-owner", "cid", "bbs.nga.cn", 4)
+        val repo = mockk<NgaRepository>()
+        val login = mockk<LoginHelper>()
+        val prefs = mockk<UserPreferences>()
+        var current = true
+        every { prefs.ngaDomain } returns flowOf("bbs.nga.cn")
+        coEvery { repo.captureSession() } returns owner
+        coEvery { repo.isFavorite("web", owner) } returns false
+        coEvery { repo.isWatching("web", owner) } returns false
+        coEvery { repo.history("web", owner) } returns null
+        coEvery { repo.getPosts("web", 1, null) } coAnswers { awaitCancellation() }
+        coEvery { repo.isSessionCurrent(owner) } coAnswers { current }
+        val store = ViewModelStore()
+        try {
+            val vm = PostViewModel(repo, login, prefs, SavedStateHandle(mapOf("tid" to "web")))
+            store.put("web", vm)
+            runCurrent()
+            coVerify(exactly = 0) { login.syncAuthCookies() }
+            coEvery { login.syncAuthCookies() } returns Unit
+            vm.prepareWebCookies()
+            assertEquals(true, vm.webCookiesReady.value)
+            coEvery { login.syncAuthCookies() } throws IllegalStateException("WebView unavailable")
+            vm.prepareWebCookies()
+            assertEquals(false, vm.webCookiesReady.value)
+            coEvery { login.syncAuthCookies() } coAnswers { current = false }
+            vm.prepareWebCookies()
+            assertEquals(false, vm.webCookiesReady.value)
+            vm.prepareWebCookies()
+            coVerify(exactly = 3) { login.syncAuthCookies() }
+        } finally {
+            store.clear()
+            Dispatchers.resetMain()
+        }
+    }
+
     @Test fun orderedInFlightFloorWritesFinishAfterReaderDisposal() = runTest {
         Dispatchers.setMain(StandardTestDispatcher(testScheduler))
         val session = RequestPreferences("owner", "cid", "bbs.nga.cn", 3)
@@ -70,17 +115,18 @@ class ReadingFloorPersistenceTest {
             val vm = store["post"] as PostViewModel
             vm.updateReadFloor(9)
             runCurrent()
-            writeStarted.await()
+            writeStarted.awaitHistoryIo()
             vm.updateReadFloor(5)
             store.clear() // Same immediate return/disposal seen by the real navigation path.
             allowWrite.complete(Unit)
-            kotlinx.coroutines.withTimeout(1_000) { writeFinished.await() }
+            writeFinished.awaitHistoryIo()
             assertEquals(5, storedFloor.get())
             coVerifyOrder {
                 repo.updateHistoryFloor("tid", 9, session)
                 repo.updateHistoryFloor("tid", 5, session)
             }
         } finally {
+            allowWrite.complete(Unit)
             store.clear()
             Dispatchers.resetMain()
         }
@@ -123,7 +169,7 @@ class ReadingFloorPersistenceTest {
             assertEquals(1, historyReads.get())
             oldVm.updateReadFloor(5)
             runCurrent()
-            writeStarted.await()
+            writeStarted.awaitHistoryIo()
             first.clear()
 
             val newVm = PostViewModel(repo, mockk<LoginHelper>(), prefs,
@@ -133,10 +179,12 @@ class ReadingFloorPersistenceTest {
             assertEquals("the new reader must not read the stale DB floor", 1,
                 historyReads.get())
             allowWrite.complete(Unit)
-            assertEquals(5, kotlinx.coroutines.withTimeout(1_000) { secondHistoryRead.await() })
+            assertEquals(5, secondHistoryRead.awaitHistoryIo())
             runCurrent()
+            assertEquals(2, historyReads.get())
             assertEquals(5, newVm.targetFloor.value)
         } finally {
+            allowWrite.complete(Unit)
             first.clear()
             reopened.clear()
             Dispatchers.resetMain()

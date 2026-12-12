@@ -6,6 +6,8 @@ import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import com.qingyi5427.ngaqing.data.local.AppDatabase
 import com.qingyi5427.ngaqing.data.local.DraftEntity
+import com.qingyi5427.ngaqing.data.local.HistoryEntity
+import com.qingyi5427.ngaqing.data.local.ResponseCacheEntity
 import com.qingyi5427.ngaqing.data.local.UserPreferences
 import com.qingyi5427.ngaqing.data.remote.NgaApi
 import io.mockk.coEvery
@@ -20,7 +22,9 @@ import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNotSame
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -38,14 +42,71 @@ class AccountRepositoryTest {
     private val api = mockk<NgaApi>()
     private val repo = NgaRepository(api, prefs, db, context)
 
+    @Test fun identicalDiscoveryResponsesShareDecodingButNeverSkipOwnerOrPayloadChecks() = runBlocking {
+        prefs.saveAuth("A", "token", "A")
+        val dao = db.responseCacheDao()
+        val raw = """{"data":{"1":{"groups":{"1":{"forums":{"1":{"fid":"10","name":"原目录"}}}}}}}"""
+        dao.put(ResponseCacheEntity("category", raw, ownerUid = "A"))
+        val groups = repo.cachedCategory()
+        val board = groups.single().children.single()
+        assertEquals("原目录", board.name)
+        assertSame(groups, repo.cachedCategory())
+        dao.put(ResponseCacheEntity("category", raw.replace("原目录", "新目录"), ownerUid = "A"))
+        assertEquals("新目录", repo.cachedCategory().single().children.single().name)
+
+        val key = "threads:10::1::false:false"
+        val payload = threadPage("7", "讨论")
+        dao.put(ResponseCacheEntity(key, payload, 10, "A"))
+        val original = requireNotNull(repo.cachedDiscussions(board))
+        dao.put(ResponseCacheEntity(key, payload, 20, "A"))
+        val updated = requireNotNull(repo.cachedDiscussions(board))
+        assertSame(original.threads, updated.threads)
+        assertEquals(20L, updated.cachedAt)
+        prefs.saveAuth("B", "token", "B")
+        assertNull(repo.cachedDiscussions(board))
+        assertTrue(repo.cachedCategory().isEmpty())
+        dao.put(ResponseCacheEntity(key, payload, 30, "B"))
+        assertNotSame(updated.threads, requireNotNull(repo.cachedDiscussions(board)).threads)
+        repo.clearResponseCache()
+        assertNull(repo.cachedDiscussions(board))
+        db.close()
+    }
+
+    @Test fun compactQueriesReturnOnlyTheActiveOwnersData() = runBlocking {
+        prefs.saveAuth("A", "test", "A")
+        val h = db.historyDao()
+        h.insert(HistoryEntity("old", "旧", "用户", "1", 10, 1, "A"))
+        h.insert(HistoryEntity("recent", "新", "用户", "2", 20, 7, "A"))
+        h.insert(HistoryEntity("other", "其他", "用户", "3", 30, 3, "B"))
+        assertEquals("recent", repo.latestHistory().first().single().tid)
+        assertEquals(setOf("old", "recent"), repo.visitedTids().first())
+        repo.saveDraft(DraftEntity("new:1:", "new", content = "正文"))
+        assertTrue(repo.hasDrafts("A").first())
+        assertFalse(repo.hasDrafts("B").first())
+        val dao = db.responseCacheDao()
+        listOf("posts:1", "notification:2", "category", "search:3").forEach {
+            dao.put(ResponseCacheEntity(it, "汉字", ownerUid = "A"))
+        }
+        dao.put(ResponseCacheEntity("notification:2", "other", ownerUid = "B"))
+        assertEquals(mapOf("主题正文" to 1L, "浏览历史" to 2L, "消息提醒" to 1L,
+            "列表与搜索" to 2L, "响应数据" to 24L), repo.cacheUsage("A"))
+        assertTrue(repo.cacheUsage("").values.all { it == 0L })
+        prefs.saveAuth("B", "test", "B")
+        assertEquals(setOf("other"), repo.visitedTids().first())
+        assertEquals("other", repo.latestHistory().first().single().tid)
+        db.close()
+    }
+
     @Test fun notificationsMergeAcrossRefreshAndClearOnlySelectedOwner() = runBlocking {
         prefs.saveAuth("A", "token", "A")
         val raw = """{"data":{"0":{"0":[{"2":"user","5":"topic","6":"10","7":"12","8":"13","9":123}]}}}"""
         coEvery { api.notifications(session = any()) } returns raw
         val item = repo.notifications().getOrThrow().single()
         assertEquals("topic", item.title)
+        db.responseCacheDao().put(ResponseCacheEntity("notification:bad", "{", ownerUid = "A"))
         repo.markNotificationRead(item.id, repo.captureSession())
         assertFalse(repo.notifications().getOrThrow().single().unread)
+        db.responseCacheDao().clearGroup("A", "notification:bad")
         prefs.saveAuth("B", "token", "B")
         repo.notifications().getOrThrow()
         repo.clearGroup("B", "消息提醒")

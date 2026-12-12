@@ -16,6 +16,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.TimeoutCancellationException
 import android.util.Log
 import javax.inject.Inject
 
@@ -42,16 +43,20 @@ class LoginViewModel @Inject constructor(
     private val _webReady = MutableStateFlow(false)
     val webReady: StateFlow<Boolean> = _webReady.asStateFlow()
     private var loginPrepared = false
+    private var preparingAdditional = false
 
     fun prepareLogin(addingAccount: Boolean) {
         if (loginPrepared) return
         loginPrepared = true
-        if (!addingAccount) {
-            _webReady.value = true
-        } else {
-            viewModelScope.launch {
-                loginHelper.prepareAdditionalLogin()
+        preparingAdditional = addingAccount
+        viewModelScope.launch {
+            try {
+                if (addingAccount) loginHelper.prepareAdditionalLogin() else loginHelper.syncAuthCookies()
                 _webReady.value = true
+            } catch (e: Exception) {
+                if (e is CancellationException && e !is TimeoutCancellationException) throw e
+                loginPrepared = false
+                _state.value = LoginState.Error("无法准备登录环境")
             }
         }
     }
@@ -70,6 +75,7 @@ class LoginViewModel @Inject constructor(
 
     fun retryLogin() {
         if (_state.value is LoginState.Error) _state.value = LoginState.Idle
+        if (!loginPrepared) prepareLogin(addingAccount = preparingAdditional)
     }
 
     suspend fun checkPassport() {
@@ -79,6 +85,8 @@ class LoginViewModel @Inject constructor(
                 captured = true
                 _state.value = LoginState.Success
             } else _state.value = LoginState.Idle
+        } catch (e: TimeoutCancellationException) {
+            _state.value = LoginState.Error("验证超时，请检查网络后重试")
         } catch (e: CancellationException) {
             _state.value = LoginState.Idle
             throw e

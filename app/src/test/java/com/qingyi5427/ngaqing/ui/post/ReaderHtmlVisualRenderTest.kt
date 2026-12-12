@@ -18,6 +18,8 @@ import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.onLast
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
@@ -54,8 +56,11 @@ class ReaderHtmlVisualRenderTest {
     @Config(sdk = [33], qualifiers = "w394dp-h854dp")
     fun phonePortraitMatchesPrototypeContentAndKeepsRichBlocksReachable() {
         renderReader(394f, 854f, medium = false)
-        compose.onNodeWithText(STORY_TITLE).assertIsDisplayed()
-        compose.onNodeWithText(FIRST_PARAGRAPH, substring = true).assertIsDisplayed()
+        val title = compose.onNodeWithText(STORY_TITLE).assertIsDisplayed().getUnclippedBoundsInRoot()
+        val body = compose.onNodeWithText(FIRST_PARAGRAPH, substring = true)
+            .assertIsDisplayed().getUnclippedBoundsInRoot()
+        check(title.left == body.left && body.left in 16.dp..20.dp)
+        check(body.right <= 394.dp - 20.dp)
         compose.waitUntil(5_000) {
             compose.onAllNodesWithTag("post-image-loaded").fetchSemanticsNodes().isNotEmpty()
         }
@@ -190,6 +195,10 @@ class ReaderHtmlVisualRenderTest {
             .assertIsDisplayed().getUnclippedBoundsInRoot().left
         val actionsLeft = compose.onAllNodesWithTag("post-reply-actions").onFirst()
             .assertIsDisplayed().getUnclippedBoundsInRoot().left
+        val reply = compose.onNodeWithContentDescription("回复第 1 楼").getUnclippedBoundsInRoot()
+        val quote = compose.onNodeWithContentDescription("引用第 1 楼").getUnclippedBoundsInRoot()
+        check(reply.right <= quote.left && reply.top == quote.top)
+        check(listOf(reply, quote).all { it.right - it.left >= 48.dp && it.bottom - it.top >= 48.dp })
         listOf("reply" to replyLeft, "quote" to quoteLeft, "actions" to actionsLeft)
             .forEach { (name, left) ->
                 check(abs((left - mainLeft).value) <= 4f) {

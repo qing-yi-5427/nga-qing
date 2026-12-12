@@ -72,8 +72,10 @@ class LoginHelper @Inject constructor(
     private val transactions = AuthTransactionRunner()
 
     // Candidate credentials must never enter the active account interceptor or follow redirects.
-    private val verificationClient = okhttp3.OkHttpClient.Builder()
-        .followRedirects(false).callTimeout(9, java.util.concurrent.TimeUnit.SECONDS).build()
+    private val verificationClient by lazy {
+        okhttp3.OkHttpClient.Builder()
+            .followRedirects(false).callTimeout(9, java.util.concurrent.TimeUnit.SECONDS).build()
+    }
 
     private fun verifyPassport(host: String, passport: NgaPassportCookies): String {
         fun read(path: String, post: Boolean = false): String {
@@ -155,26 +157,39 @@ class LoginHelper @Inject constructor(
 
     /**
      * 从持久化存储里把 passport cookie 同步回系统 CookieManager。
-     * 在 Application / Activity 启动时调用，保证杀进程重进后 WebView 图片仍能带 cookie。
+     * 在创建登录、阅读回退或高级编辑 WebView 前调用。
      */
-    suspend fun syncAuthCookies(): Unit = transactions.run {
-        replaceCookiesWithCurrentAccount(CookieManager.getInstance())
+    suspend fun syncAuthCookies() {
+        val expectedRevision = prefs.requestPreferences().revision
+        transactions.run {
+            requireCurrentRevision(expectedRevision)
+            replaceCookiesWithCurrentAccount(CookieManager.getInstance())
+            requireCurrentRevision(expectedRevision)
+        }
+    }
+
+    private suspend fun requireCurrentRevision(expected: Long) {
+        check(prefs.requestPreferences().revision == expected) { "账号已切换，请重试" }
     }
 
     /** 同时清除原生请求凭证与 WebView cookie，避免退出后被旧 cookie 自动登录。 */
-    suspend fun clearAuth() = transactions.run {
-        // Logout wins over any login capture queued before it. Captures queued behind
-        // logout see the changed revision and cannot restore the old account.
-        prefs.clearAuth()
-        removeCookies(CookieManager.getInstance())
+    suspend fun clearAuth() {
+        val expectedRevision = prefs.requestPreferences().revision
+        transactions.run {
+            // A delayed logout must never delete the next account's credentials.
+            requireCurrentRevision(expectedRevision)
+            prefs.clearAuth()
+            removeCookies(CookieManager.getInstance())
+        }
     }
 
     /** 为添加另一个账号清理网页会话，但保留 DataStore 中已有的账号列表。 */
     suspend fun prepareAdditionalLogin() {
         val expectedRevision = prefs.requestPreferences().revision
         transactions.run {
-            if (prefs.requestPreferences().revision != expectedRevision) return@run
+            requireCurrentRevision(expectedRevision)
             removeCookies(CookieManager.getInstance())
+            requireCurrentRevision(expectedRevision)
         }
     }
 
@@ -194,7 +209,7 @@ class LoginHelper @Inject constructor(
         val expectedRevision = prefs.requestPreferences().revision
         transactions.run {
             val current = prefs.requestPreferences()
-            if (current.revision != expectedRevision) return@run
+            check(current.revision == expectedRevision) { "账号已切换，请重试" }
             val wasActive = current.uid == uid
             prefs.removeAccount(uid)
             if (wasActive) {
@@ -224,7 +239,7 @@ class LoginHelper @Inject constructor(
             if (prefs.requestPreferencesOrNull()?.revision == account.revision) return
             removeCookies(cm)
         }
-        removeCookies(cm)
+        error("账号已切换，无法确认网页登录状态")
     }
 
     private suspend fun removeCookies(cm: CookieManager) {
@@ -259,13 +274,14 @@ class LoginHelper @Inject constructor(
         withContext(Dispatchers.IO) { runCatching { cm.flush() } }
     }
 
-    private suspend fun setCookie(cm: CookieManager, url: String, value: String): Boolean =
+    private suspend fun setCookie(cm: CookieManager, url: String, value: String) =
         withContext(Dispatchers.Main.immediate) {
-            suspendCancellableCoroutine { continuation ->
+            val accepted = suspendCancellableCoroutine<Boolean> { continuation ->
                 cm.setCookie(url, value) { success ->
                     if (continuation.isActive) continuation.resume(success)
                 }
             }
+            check(accepted) { "系统未能同步 NGA 登录状态" }
         }
 
     fun isLoggedInFlow() = prefs.isLoggedIn

@@ -23,7 +23,9 @@ class SignedFavoriteApi @Inject constructor(private val prefs: UserPreferences) 
         val sent = AtomicBoolean(false)
     }
 
-    private val client = OkHttpClient.Builder()
+    private val client by lazy { createClient() }
+
+    private fun createClient() = OkHttpClient.Builder()
         .followRedirects(false)
         .followSslRedirects(false)
         .retryOnConnectionFailure(false)

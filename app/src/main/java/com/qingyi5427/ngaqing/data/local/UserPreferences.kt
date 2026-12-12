@@ -11,6 +11,7 @@ import androidx.datastore.preferences.preferencesDataStore
 import com.qingyi5427.ngaqing.data.model.ThreadItem
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.first
@@ -27,6 +28,14 @@ import org.json.JSONObject
 data class SavedAccount(val uid: String, val cid: String, val username: String, val avatar: String = "")
 data class RequestPreferences(val uid: String, val cid: String, val ngaDomain: String, val revision: Long = 0L)
 data class AccountDisplay(val uid: String = "", val username: String = "", val avatar: String = "", val revision: Long = 0L)
+
+internal data class HomePreferences(
+    val session: RequestPreferences,
+    val theme: String,
+    val textScale: Float,
+    val lineSpacing: Float,
+    val showSignatures: Boolean
+)
 
 enum class ReadingDockMode { AUTO, BOOKS }
 
@@ -47,7 +56,16 @@ class UserPreferences internal constructor(private val ds: androidx.datastore.co
         }
     }
 
-    val uid: Flow<String> = ds.data.map { it[KEY_UID].orEmpty() }
+    // One UI subscription owned by the activity, independent of the process-wide
+    // credential observer. Never combine appearance and session from different reads.
+    internal val home: Flow<HomePreferences> = ds.data.map { values ->
+        HomePreferences(
+            values.toRequestPreferences(), values[KEY_THEME] ?: "system",
+            values.textScale(), values.lineSpacing(), values[KEY_SHOW_SIGNATURES] ?: true
+        )
+    }.distinctUntilChanged()
+
+    val uid: Flow<String> = ds.data.map { it[KEY_UID].orEmpty() }.distinctUntilChanged()
     val cid: Flow<String> = ds.data.map { it[KEY_CID].orEmpty() }
     val uname: Flow<String> = ds.data.map { it[KEY_UNAME].orEmpty() }
     val accountDisplay: Flow<AccountDisplay> = ds.data.map {
@@ -58,8 +76,12 @@ class UserPreferences internal constructor(private val ds: androidx.datastore.co
 
     val themeMode: Flow<String> = ds.data.map { it[KEY_THEME] ?: "system" }
     val ngaDomain: Flow<String> = ds.data.map { NgaDomains.normalizeHost(it[KEY_NGA_DOMAIN]) }
-    val readingTextScale: Flow<Float> = ds.data.map { (it[KEY_READING_TEXT_SCALE] ?: 1f).coerceIn(0.9f, 1.35f) }
-    val readingLineSpacing: Flow<Float> = ds.data.map { (it[KEY_READING_LINE_SPACING] ?: 1f).coerceIn(0.9f, 1.25f) }
+    private fun androidx.datastore.preferences.core.Preferences.textScale() =
+        (this[KEY_READING_TEXT_SCALE] ?: 1f).coerceIn(0.9f, 1.35f)
+    private fun androidx.datastore.preferences.core.Preferences.lineSpacing() =
+        (this[KEY_READING_LINE_SPACING] ?: 1f).coerceIn(0.9f, 1.25f)
+    val readingTextScale: Flow<Float> = ds.data.map { it.textScale() }
+    val readingLineSpacing: Flow<Float> = ds.data.map { it.lineSpacing() }
     val showSignatures: Flow<Boolean> = ds.data.map { it[KEY_SHOW_SIGNATURES] ?: true }
     val readingDockMode: Flow<ReadingDockMode> = ds.data.map { values ->
         runCatching { ReadingDockMode.valueOf(values[KEY_READING_DOCK_MODE] ?: ReadingDockMode.AUTO.name) }

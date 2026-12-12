@@ -13,7 +13,6 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.SharingStarted
-import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.Job
@@ -58,7 +57,6 @@ class ThreadListViewModel @Inject constructor(
     private val _onlyAuthor = MutableStateFlow<String?>(null)
     val onlyAuthor: StateFlow<String?> = _onlyAuthor.asStateFlow()
 
-    private val _threads = MutableStateFlow<List<ThreadItem>>(emptyList())
     private val _recommendedOnly = MutableStateFlow(false)
     val recommendedOnly: StateFlow<Boolean> = _recommendedOnly.asStateFlow()
     private val _subBoards = MutableStateFlow<List<Board>>(emptyList())
@@ -78,7 +76,7 @@ class ThreadListViewModel @Inject constructor(
     val headerHiddenFraction: StateFlow<Float> = _headerHiddenFraction.asStateFlow()
     val initialScrollIndex: Int get() = savedStateHandle[SCROLL_INDEX] ?: 0
     val initialScrollOffset: Int get() = savedStateHandle[SCROLL_OFFSET] ?: 0
-    val visitedTids = repo.history().map { items -> items.mapTo(mutableSetOf()) { it.tid } }
+    val visitedTids = repo.visitedTids()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptySet())
 
     private val _uiState = MutableStateFlow<ThreadUiState>(ThreadUiState.Loading)
@@ -103,7 +101,6 @@ class ThreadListViewModel @Inject constructor(
         _page.value = 1
         _totalPages.value = 1
         _isRefreshing.value = false
-        _threads.value = emptyList()
         _uiState.value = ThreadUiState.Loading
         reconcileBoundaryAfterRefresh = false
         fetch(1, null)
@@ -124,10 +121,14 @@ class ThreadListViewModel @Inject constructor(
     }
 
     /** 追加加载下一页（列表滚到底部时调用）。 */
-    fun loadMore() {
+    fun loadMore() = append(retry = false)
+
+    fun retryMore() = append(retry = true)
+
+    private fun append(retry: Boolean) {
         val cur = _uiState.value
         if (cur !is ThreadUiState.Success) return
-        if (cur.isLoadingMore || _isRefreshing.value) return
+        if (cur.isLoadingMore || _isRefreshing.value || (!retry && cur.loadError != null)) return
         if (cur.page >= cur.totalPages) return
         _uiState.value = cur.copy(isLoadingMore = true, loadError = null)
         fetch(cur.page + 1, cur)
@@ -158,7 +159,7 @@ class ThreadListViewModel @Inject constructor(
                 loadInitial()
                 return@launch
             }
-            if (boundary != null && (boundary.error != null || boundary.fromCache) && base != null) {
+            if (boundary != null && (boundary.error != null || boundary.fromCache)) {
                 _uiState.value = base.copy(
                     isLoadingMore = false,
                     loadError = boundary.error ?: "网络不可用，重试以继续加载"
@@ -193,12 +194,14 @@ class ThreadListViewModel @Inject constructor(
             val pageSize = result.pageSize.takeIf { it > 0 } ?: base?.pageSize ?: 30
             val tp = ((result.totalRows + pageSize.toLong() - 1) / pageSize).toInt()
                 .coerceAtLeast(loadedPage)
-            // The fresh first page has current metadata. Keep displaced topics and
-            // all loaded later pages available to readers already scrolled into them.
-            val combined = (if (page == 1) result.threads + base?.threads.orEmpty()
-                else base?.threads.orEmpty() + boundary?.threads.orEmpty() + result.threads)
-                .distinctBy { it.tid }
-            _threads.value = combined
+            // Page one is authoritative until pagination begins. When deeper in the
+            // list retain displaced rows so the visible item keeps its anchor.
+            val retainPages = refreshing && loadedPage > 1
+            val combined = when {
+                retainPages -> result.threads + base?.threads.orEmpty()
+                page == 1 -> result.threads
+                else -> base?.threads.orEmpty() + boundary?.threads.orEmpty() + result.threads
+            }.filter { it.tid.isNotBlank() }.distinctBy { it.tid }
             if (page == 1) _subBoards.value = result.subBoards
             _page.value = loadedPage
             _totalPages.value = tp
@@ -209,7 +212,7 @@ class ThreadListViewModel @Inject constructor(
                 totalPages = tp,
                 recommendedOnly = recommendedOnly,
                 pageSize = pageSize,
-                fromCache = result.fromCache,
+                fromCache = result.fromCache || ((page > 1 || retainPages) && base?.fromCache == true),
                 isLoadingMore = false,
                 loadError = null
             )
@@ -231,7 +234,9 @@ class ThreadListViewModel @Inject constructor(
     }
 
     fun setSort(value: ThreadSort) {
-        if (_sort.value == value) return
+        if (!_recommendedOnly.value && _sort.value == value) return
+        // Leaving highlights and selecting a sort is one user action and one first-page request.
+        _recommendedOnly.value = false
         _sort.value = value
         loadInitial()
     }
@@ -255,10 +260,10 @@ class ThreadListViewModel @Inject constructor(
 
     fun toggleFavoriteBoard() {
         if (favoriteBusy) return
+        val owner = session ?: return
         favoriteBusy = true
         viewModelScope.launch {
             try {
-                val owner = session ?: return@launch
                 if (!repo.isSessionCurrent(owner)) return@launch
                 if (_isFavoriteBoard.value) {
                     repo.removeFavoriteBoard(fid, stid, owner)
@@ -272,8 +277,6 @@ class ThreadListViewModel @Inject constructor(
             }
         }
     }
-
-    fun retryMore() = loadMore()
 
     fun dismissRefreshError() {
         val current = _uiState.value as? ThreadUiState.Success ?: return

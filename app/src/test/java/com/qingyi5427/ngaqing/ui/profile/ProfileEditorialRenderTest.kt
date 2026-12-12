@@ -7,11 +7,14 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertHasClickAction
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.dp
 import androidx.navigation.compose.rememberNavController
 import com.qingyi5427.ngaqing.data.local.AccountDisplay
 import com.qingyi5427.ngaqing.ui.design.saveNativeScreenshot
@@ -37,6 +40,30 @@ import org.robolectric.annotation.GraphicsMode
 @Config(sdk = [33])
 class ProfileEditorialRenderTest {
     @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
+
+    @Test
+    @Config(qualifiers = "w320dp-h420dp")
+    fun compactIdentityStaysClearOfTheDockWithALongName() {
+        render(1.3f, AccountDisplay("123456", "一位名字很长的论坛用户", "", 4L))
+        val uid = compose.onNodeWithText("UID 123456")
+            .assertIsDisplayed().getUnclippedBoundsInRoot()
+        val dock = compose.onNodeWithTag("root-bottom-dock").getUnclippedBoundsInRoot()
+        check(uid.bottom <= dock.top) { "UID covered by the dock: $uid, $dock" }
+        compose.onNodeWithText("我的论坛主页").assertHasClickAction()
+    }
+
+    @Test
+    @Config(qualifiers = "w320dp-h568dp")
+    fun guestHasOneLoginTargetWithoutAFakeIdentity() {
+        render(1.5f, AccountDisplay())
+        val login = compose.onNodeWithText("登录 NGA").assertHasClickAction()
+            .assertIsDisplayed().getUnclippedBoundsInRoot()
+        check(login.bottom - login.top >= 48.dp)
+        compose.onNodeWithText("NGA 用户").assertDoesNotExist()
+        compose.onNodeWithText("我的论坛主页").assertDoesNotExist()
+        compose.onNodeWithText("浏览历史").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("设置与阅读偏好").performScrollTo().assertIsDisplayed()
+    }
 
     @Test
     @Config(qualifiers = "w608dp-h860dp")
@@ -80,10 +107,10 @@ class ProfileEditorialRenderTest {
         }
     }
 
-    private fun render(fontScale: Float) {
+    private fun render(fontScale: Float, display: AccountDisplay =
+        AccountDisplay("123456", "示例论坛用户", "", 4L)) {
         val model = mockk<RootViewModel>(relaxed = true) {
-            every { accountDisplay } returns MutableStateFlow(
-                AccountDisplay("123456", "示例论坛用户", "", 4L))
+            every { accountDisplay } returns MutableStateFlow(display)
             every { profileLoad } returns MutableStateFlow(ProfileLoadState())
         }
         compose.setContent {

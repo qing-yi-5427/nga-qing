@@ -16,6 +16,18 @@ class ForumScrollBenchmark {
     val benchmarkRule = MacrobenchmarkRule()
 
     @Test
+    fun coldStart() = benchmarkRule.measureRepeated(
+        packageName = TARGET_PACKAGE,
+        metrics = listOf(StartupTimingMetric()),
+        compilationMode = CompilationMode.Partial(),
+        startupMode = StartupMode.COLD,
+        iterations = 10,
+        setupBlock = { pressHome() }
+    ) {
+        startActivityAndWait()
+    }
+
+    @Test
     fun warmStartAndScroll() = benchmarkRule.measureRepeated(
         packageName = TARGET_PACKAGE,
         metrics = listOf(StartupTimingMetric(), FrameTimingMetric()),
@@ -24,6 +36,6 @@ class ForumScrollBenchmark {
         iterations = 5,
         setupBlock = { pressHome() }
     ) {
-        device.runForumJourney { startActivityAndWait() }
+        device.runForumJourney(requireList = true) { startActivityAndWait() }
     }
 }

@@ -46,7 +46,10 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.navigation.NavHostController
 import com.qingyi5427.ngaqing.ui.chrome.AppTopBar
 import com.qingyi5427.ngaqing.ui.design.NgaStatePanel
@@ -82,10 +85,15 @@ fun LoginScreen(nav: NavHostController, addingAccount: Boolean = false, viewMode
     val retry = { viewModel.retryLogin(); revision++; Unit }
     LaunchedEffect(addingAccount) { viewModel.prepareLogin(addingAccount) }
     DisposableEffect(addingAccount) { onDispose { if (addingAccount) viewModel.restoreSavedCookies() } }
-    LaunchedEffect(ready, tab, revision) {
-        if (ready && tab == LoginTab.ACCOUNT) while (true) {
-            viewModel.checkPassport()
-            delay(600)
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    LaunchedEffect(lifecycle, ready, tab, revision, failure) {
+        if (ready && tab == LoginTab.ACCOUNT && failure == null) {
+            lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+                while (true) {
+                    viewModel.checkPassport()
+                    delay(600)
+                }
+            }
         }
     }
     LaunchedEffect(ready, url, revision, loading, failure) {
@@ -110,8 +118,9 @@ fun LoginScreen(nav: NavHostController, addingAccount: Boolean = false, viewMode
             if (state is LoginState.Checking) Text("正在验证 NGA 账号", Modifier.padding(horizontal = 16.dp))
             (state as? LoginState.Error)?.let { TextButton(onClick = retry) { Text(it.msg + " · 重试") } }
             Box(Modifier.weight(1f).fillMaxWidth().semantics { contentDescription = "NGA 登录网页区域" }, contentAlignment = Alignment.Center) {
-                if (!ready) Text("正在准备登录环境")
-                else if (failure != null) NgaStatePanel(title = failure.orEmpty(), actionLabel = "重试", onAction = retry)
+                if (!ready) {
+                    if (state !is LoginState.Error) Text("正在准备登录环境")
+                } else if (failure != null) NgaStatePanel(title = failure.orEmpty(), actionLabel = "重试", onAction = retry)
                 else key(url, revision) {
                     AndroidView(modifier = Modifier.fillMaxSize(), factory = { context ->
                         WebView(context).apply applyWebView@{

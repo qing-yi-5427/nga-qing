@@ -14,12 +14,12 @@ import javax.inject.Inject
 
 @HiltAndroidApp
 class NgaApplication : Application(), ImageLoaderFactory {
-    @Inject lateinit var okHttpClient: OkHttpClient
+    @Inject lateinit var okHttpClient: dagger.Lazy<OkHttpClient>
     @Inject lateinit var prefs: UserPreferences
 
     /** Coil 与 Retrofit 共用请求头和 cookie 策略，受限附件不再走匿名图片请求。 */
     override fun newImageLoader(): ImageLoader = ImageLoader.Builder(this)
-        .okHttpClient(okHttpClient)
+        .callFactory { okHttpClient.get() }
         .components {
             add(NgaImageInterceptor(prefs))
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {

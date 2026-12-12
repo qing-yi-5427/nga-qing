@@ -74,8 +74,6 @@ class RootPaneRenderTest {
 
     private fun renderProfile(width: Float, height: Float, fontScale: Float) {
         val root = mockk<RootViewModel>(relaxed = true)
-        every { root.userName } returns MutableStateFlow("一位阅读论坛的用户")
-        every { root.userId } returns MutableStateFlow("123456")
         every { root.accountDisplay } returns MutableStateFlow(
             AccountDisplay("123456", "一位阅读论坛的用户", "", 1L))
         every { root.profileLoad } returns MutableStateFlow(ProfileLoadState())

@@ -14,6 +14,7 @@ import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.hasSetTextAction
+import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
@@ -52,6 +53,27 @@ import org.robolectric.annotation.GraphicsMode
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 class ReaderStateTransitionRenderTest {
     @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
+
+    @Test fun failedRefreshKeepsTheFirstVisibleFloorOutsideTheRetryControl() {
+        val vm = fixture(MutableStateFlow(null))
+        val error = MutableStateFlow<String?>("刷新失败，已保留当前内容")
+        every { vm.refreshError } returns error
+        every { vm.retryRefresh() } answers { error.value = null }
+        val root = mockk<RootViewModel>(relaxed = true)
+        every { root.readingDockMode } returns MutableStateFlow(ReadingDockMode.AUTO)
+        every { root.readingTextScale } returns MutableStateFlow(1f)
+        compose.setContent {
+            NgaQingTheme(themeMode = "light") {
+                PostScreen(rememberNavController(), dark = false, viewModel = vm, root = root)
+            }
+        }
+        val retry = compose.onNodeWithTag("reader-refresh-error").assertIsDisplayed()
+        val list = compose.onNodeWithTag("post-reading-list").assertIsDisplayed()
+        check(retry.getUnclippedBoundsInRoot().bottom <= list.getUnclippedBoundsInRoot().top)
+        retry.performClick()
+        retry.assertDoesNotExist()
+        compose.onNodeWithText("#0").assertIsDisplayed()
+    }
 
     @Test fun targetJumpSavesConfirmedFloorInsteadOfPreviousIdleAnchor() {
         val target = MutableStateFlow<Int?>(null)
@@ -190,7 +212,9 @@ class ReaderStateTransitionRenderTest {
         every { vm.totalRows } returns MutableStateFlow(9)
         every { vm.onlyAuthor } returns MutableStateFlow(false)
         every { vm.replyTarget } returns MutableStateFlow(null)
-        every { vm.draftContent } returns MutableStateFlow("")
+        val draft = MutableStateFlow("")
+        every { vm.draftContent } returns draft
+        every { vm.saveDraft(any(), any()) } answers { draft.value = firstArg() }
         every { vm.watching } returns MutableStateFlow(false)
         every { vm.ngaDomain } returns MutableStateFlow("bbs.nga.cn")
         every { vm.webCookiesReady } returns MutableStateFlow(false)

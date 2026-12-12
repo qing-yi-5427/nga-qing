@@ -2,6 +2,16 @@ package com.qingyi5427.ngaqing.data.local
 
 import android.content.Context
 import androidx.test.core.app.ApplicationProvider
+import androidx.datastore.core.DataStore
+import androidx.datastore.preferences.core.Preferences
+import androidx.datastore.preferences.core.preferencesOf
+import androidx.datastore.preferences.core.stringPreferencesKey
+import io.mockk.every
+import io.mockk.mockk
+import io.mockk.verify
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
@@ -16,6 +26,25 @@ import org.robolectric.annotation.Config
 @Config(sdk = [28], application = android.app.Application::class)
 class AccountProfileTest {
     private val prefs = testUserPreferences(ApplicationProvider.getApplicationContext<Context>())
+
+    @Test fun concurrentReadersReuseOnlyTheUnchangedEncryptedSnapshot() = runBlocking {
+        val cid = stringPreferencesKey("cid")
+        val sealed = stringPreferencesKey("sealed_cid")
+        val accounts = stringPreferencesKey("sealed_accounts")
+        val raw = MutableStateFlow(preferencesOf(sealed to "first", accounts to "list"))
+        val store = mockk<DataStore<Preferences>>()
+        every { store.data } returns raw
+        val cipher = mockk<AccountCipher>()
+        every { cipher.decrypt(any(), any()) } answers { "opened-${secondArg<String>()}" }
+        val secured = CredentialPreferences(store, cipher)
+        val values = List(16) { async { secured.data.first()[cid] } }.awaitAll()
+        assertTrue(values.all { it == "opened-first" })
+        verify(exactly = 2) { cipher.decrypt(any(), any()) }
+        raw.value = preferencesOf(sealed to "second", accounts to "list")
+        assertEquals("opened-second", secured.data.first()[cid])
+        raw.value = preferencesOf()
+        assertFalse(secured.data.first().contains(cid))
+    }
 
     @Test fun legacySecretsMigrateTogetherAndCanReopen() = kotlinx.coroutines.runBlocking {
         val cid = androidx.datastore.preferences.core.stringPreferencesKey("cid")

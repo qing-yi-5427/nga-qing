@@ -41,7 +41,6 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.mutableFloatStateOf
@@ -112,7 +111,11 @@ import com.qingyi5427.ngaqing.ui.chrome.RootNavigationRailWidth
 import androidx.window.layout.FoldingFeature
 import androidx.window.layout.WindowInfoTracker
 import androidx.core.view.WindowCompat
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.emitAll
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.launch
 import kotlin.math.min
 
@@ -168,14 +171,30 @@ fun NgaNavHost(
     modifier: Modifier = Modifier,
     root: RootViewModel = hiltViewModel()
 ) {
-    val authSession by root.authSession.collectAsStateWithLifecycle()
-    val themeMode by root.themeMode.collectAsStateWithLifecycle()
-    val readingTextScale by root.readingTextScale.collectAsStateWithLifecycle()
-    val readingLineSpacing by root.readingLineSpacing.collectAsStateWithLifecycle()
-    val showSignatures by root.showSignatures.collectAsStateWithLifecycle()
+    val home by root.home.collectAsStateWithLifecycle()
+    val snapshot = home
+    val authSession = snapshot?.session
+    val themeMode = snapshot?.theme ?: "system"
+    if (authSession == null) {
+        // Do not construct a throwaway navigation graph or window listener for the
+        // transient state before DataStore supplies the first account snapshot.
+        NgaQingTheme(themeMode = themeMode) {
+            Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
+                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    CircularProgressIndicator()
+                }
+            }
+        }
+        return
+    }
     val activity = LocalContext.current as Activity
     val windowLayoutFlow = remember(activity) {
-        WindowInfoTracker.getOrCreate(activity).windowLayoutInfo(activity)
+        flow {
+            // The backend probes vendor extension classes on first use. Keep
+            // registration and delivery on Main, but resolve it off the UI thread.
+            val tracker = withContext(Dispatchers.Default) { WindowInfoTracker.getOrCreate(activity) }
+            emitAll(tracker.windowLayoutInfo(activity))
+        }
     }
     val windowFeatures by remember(windowLayoutFlow) {
         windowLayoutFlow.map { it.displayFeatures }
@@ -191,7 +210,7 @@ fun NgaNavHost(
     var previousNav by remember { mutableStateOf<NavHostController?>(null) }
     // Revision changes on login, logout and every account switch, including A → B → A.
     // Keying the tree replaces the controller; clear old entries so their ViewModelStores close.
-    key(authSession?.uid, authSession?.cid, authSession?.revision) {
+    key(authSession.uid, authSession.cid, authSession.revision) {
     val nav = rememberNavController()
     var readerFocusMode by rememberSaveable { mutableStateOf(false) }
     var readerPaneWidth by rememberSaveable { mutableFloatStateOf(300f) }
@@ -203,7 +222,7 @@ fun NgaNavHost(
         }
         previousNav = nav
     }
-    SideEffect {
+    LaunchedEffect(activity, dark) {
         WindowCompat.getInsetsController(activity.window, activity.window.decorView).apply {
             isAppearanceLightStatusBars = !dark
             isAppearanceLightNavigationBars = !dark
@@ -211,16 +230,10 @@ fun NgaNavHost(
     }
     NgaQingTheme(
         themeMode = themeMode,
-        readingTextScale = readingTextScale,
-        readingLineSpacing = readingLineSpacing,
-        showSignatures = showSignatures
+        readingTextScale = snapshot.textScale,
+        readingLineSpacing = snapshot.lineSpacing,
+        showSignatures = snapshot.showSignatures
     ) {
-        if (authSession == null) {
-            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                CircularProgressIndicator()
-            }
-            return@NgaQingTheme
-        }
         Surface(
             modifier = Modifier.fillMaxSize(),
             color = MaterialTheme.colorScheme.background,
@@ -291,7 +304,9 @@ fun NgaNavHost(
                         composable(Routes.ADD_ACCOUNT) { SinglePane(panes) { LoginScreen(nav, addingAccount = true) } }
 
                         composable(Routes.DISCOVER) {
-                            RootPane(panes, nav, Routes.DISCOVER) { DiscoverScreen(nav) }
+                            RootPane(panes, nav, Routes.DISCOVER) {
+                                DiscoverScreen(nav, guest = authSession.uid.isBlank())
+                            }
                         }
 
                         composable(Routes.BOARDS) {
@@ -372,12 +387,22 @@ fun NgaNavHost(
                                 navArgument("pid") { type = NavType.StringType; nullable = true; defaultValue = null },
                                 navArgument("notificationPage") { type = NavType.IntType; defaultValue = 0 },
                                 navArgument("draftKind") { type = NavType.StringType; nullable = true; defaultValue = null },
-                                navArgument("draftPid") { type = NavType.StringType; nullable = true; defaultValue = null }
+                                navArgument("draftPid") { type = NavType.StringType; nullable = true; defaultValue = null },
+                                navArgument("fid") { type = NavType.StringType; nullable = true; defaultValue = null },
+                                navArgument("stid") { type = NavType.StringType; nullable = true; defaultValue = null },
+                                navArgument("name") { type = NavType.StringType; nullable = true; defaultValue = null }
                             )
                         ) { backStack ->
                             val tid = backStack.arguments?.getString("tid") ?: ""
+                            val directSource = remember(backStack) {
+                                val args = backStack.arguments
+                                args?.getString("fid")?.let {
+                                    Board(it, args.getString("name").orEmpty(), stid = args.getString("stid"))
+                                }
+                            }
                             val threadEntry = remember(backStack) {
-                                nav.previousBackStackEntry?.takeIf { it.destination.route == Routes.THREADS }
+                                if (directSource != null) backStack else
+                                    nav.previousBackStackEntry?.takeIf { it.destination.route == Routes.THREADS }
                             }
                             val contentPanes = panes
                             val postLayout = resolvePostRouteLayout(contentPanes,
@@ -428,14 +453,16 @@ fun NgaNavHost(
                                                 selectedTid = tid,
                                                 onOpenPost = { selected ->
                                                     if (selected != tid) {
-                                                        nav.navigate(Routes.postRoute(selected)) {
+                                                        nav.navigate(Routes.discussionRoute(selected, directSource)) {
                                                             popUpTo(Routes.POSTS) { inclusive = true }
                                                         }
                                                     }
                                                 },
                                                 onOpenBoard = { board ->
                                                     nav.navigate(Routes.threadRoute(board.fid, board.name, board.stid)) {
-                                                        popUpTo(Routes.THREADS) { inclusive = true }
+                                                        popUpTo(if (directSource != null) Routes.POSTS else Routes.THREADS) {
+                                                            inclusive = true
+                                                        }
                                                     }
                                                 },
                                                 onShowBoards = { drawerScope.launch { drawerState.open() } }
@@ -458,13 +485,13 @@ fun NgaNavHost(
                         }
 
                         composable(Routes.PROFILE) {
-                            val uid = authSession?.uid.orEmpty()
-                            val drafts by remember(uid) { root.drafts(uid) }.collectAsStateWithLifecycle(emptyList())
-                            RootPane(panes, nav, Routes.PROFILE) { ProfileScreen(nav, hasDrafts = drafts.isNotEmpty()) }
+                            val uid = authSession.uid
+                            val hasDrafts by remember(uid) { root.hasDrafts(uid) }.collectAsStateWithLifecycle(false)
+                            RootPane(panes, nav, Routes.PROFILE) { ProfileScreen(nav, hasDrafts = hasDrafts) }
                         }
 
                         composable(Routes.DRAFTS) {
-                            val uid = authSession?.uid.orEmpty()
+                            val uid = authSession.uid
                             val drafts by remember(uid) { root.drafts(uid) }.collectAsStateWithLifecycle(emptyList())
                             SinglePane(panes) { DraftsScreen(nav, drafts) }
                         }

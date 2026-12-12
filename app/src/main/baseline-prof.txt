@@ -1,9 +1,52 @@
-# MIUI 禁止测试工具注入输入事件时的可发布兜底基线。
-# 覆盖应用启动、导航、三类主列表、正文解析和图片加载的热路径。
-HSPLcom/qingyi5427/ngaqing/MainActivity;-><init>()V
-HSPLcom/qingyi5427/ngaqing/NgaApplication;-><init>()V
-Lcom/qingyi5427/ngaqing/ui/**
-Lcom/qingyi5427/ngaqing/data/repository/**
-Lcom/qingyi5427/ngaqing/data/remote/**
-Lcom/qingyi5427/ngaqing/data/local/**
-Lcoil/compose/**
+# 设备限制自动滑动时使用的手写基线。类规则和方法规则分别控制加载和编译。
+# 冷启动、会话恢复及首屏。发现页包含 Compose 列表内容和协程生成的内部类。
+Lcom/qingyi5427/ngaqing/NgaApplication;
+Lcom/qingyi5427/ngaqing/MainActivity;
+Lcom/qingyi5427/ngaqing/data/local/UserPreferences;
+Lcom/qingyi5427/ngaqing/data/local/CredentialPreferences;
+Lcom/qingyi5427/ngaqing/ui/root/RootViewModel;
+Lcom/qingyi5427/ngaqing/ui/NgaNavHostKt;
+Lcom/qingyi5427/ngaqing/ui/theme/ThemeKt;
+Lcom/qingyi5427/ngaqing/ui/discover/DiscoverViewModel;
+Lcom/qingyi5427/ngaqing/ui/discover/DiscoverScreenKt;
+Lcom/qingyi5427/ngaqing/ui/discover/DiscoverState$Ready;
+Lcom/qingyi5427/ngaqing/ui/board/ForumArtworkKt;
+Lcom/qingyi5427/ngaqing/ui/chrome/BottomNavKt;
+Lcom/qingyi5427/ngaqing/ui/chrome/ScrollDockState;
+HSPLcom/qingyi5427/ngaqing/NgaApplication;->**(**)**
+HSPLcom/qingyi5427/ngaqing/MainActivity;->**(**)**
+HSPLcom/qingyi5427/ngaqing/data/local/UserPreferences;-><init>(**)V
+HSPLcom/qingyi5427/ngaqing/data/local/UserPreferences;->requestPreferences(**)**
+HSPLcom/qingyi5427/ngaqing/data/local/CredentialPreferences;-><init>(**)V
+HSPLcom/qingyi5427/ngaqing/data/local/CredentialPreferences;->open(**)**
+HSPLcom/qingyi5427/ngaqing/ui/root/RootViewModel;-><init>(**)V
+HSPLcom/qingyi5427/ngaqing/ui/NgaNavHostKt;->NgaNavHost(**)**
+HSPLcom/qingyi5427/ngaqing/ui/theme/ThemeKt;->NgaQingTheme(**)**
+HSPLcom/qingyi5427/ngaqing/ui/discover/DiscoverScreenKt**->**(**)**
+HSPLcom/qingyi5427/ngaqing/ui/discover/DiscoverViewModel**->**(**)**
+HSPLcom/qingyi5427/ngaqing/ui/board/ForumArtworkKt;->**(**)**
+HSPLcom/qingyi5427/ngaqing/ui/chrome/BottomNavKt;->**(**)**
+HSPLcom/qingyi5427/ngaqing/ui/chrome/ScrollDockState;->**(**)**
+HSPLcom/qingyi5427/ngaqing/data/repository/NgaRepository;->cachedCategory(**)**
+HSPLcom/qingyi5427/ngaqing/data/repository/NgaRepository;->parseCategory(**)**
+HSPLcom/qingyi5427/ngaqing/data/repository/NgaRepository;->cachedDiscussions(**)**
+HSPLcom/qingyi5427/ngaqing/data/repository/NgaRepository;->parseThreads(**)**
+
+# 主题和阅读页仅标记为启动后的热点，避开登录、编辑、分享和网页回退。
+Lcom/qingyi5427/ngaqing/ui/thread/ThreadListScreenKt;
+Lcom/qingyi5427/ngaqing/ui/post/PostScreenKt;
+Lcom/qingyi5427/ngaqing/ui/post/PostContentParser;
+Lcom/qingyi5427/ngaqing/ui/post/PostMarkupParser;
+Lcom/qingyi5427/ngaqing/ui/post/ReaderDockState;
+HPLcom/qingyi5427/ngaqing/ui/thread/ThreadListScreenKt;->ThreadListScreen(**)**
+HPLcom/qingyi5427/ngaqing/ui/thread/ThreadListScreenKt;->ThreadRow(**)**
+HPLcom/qingyi5427/ngaqing/ui/thread/ThreadListScreenKt$ThreadListScreen**->invoke(**)**
+HPLcom/qingyi5427/ngaqing/ui/post/PostScreenKt;->PostScreenContent(**)**
+HPLcom/qingyi5427/ngaqing/ui/post/PostScreenKt;->PostCard(**)**
+HPLcom/qingyi5427/ngaqing/ui/post/PostScreenKt;->AuthorAvatar(**)**
+HPLcom/qingyi5427/ngaqing/ui/post/PostScreenKt;->RenderBlock(**)**
+HPLcom/qingyi5427/ngaqing/ui/post/PostScreenKt$PostCard**->invoke(**)**
+HPLcom/qingyi5427/ngaqing/ui/post/PostScreenKt$RenderBlock**->invoke(**)**
+HPLcom/qingyi5427/ngaqing/ui/post/PostContentParser;->**(**)**
+HPLcom/qingyi5427/ngaqing/ui/post/PostMarkupParser;->**(**)**
+HPLcom/qingyi5427/ngaqing/ui/post/ReaderDockState;->**(**)**

@@ -3,6 +3,7 @@ package com.qingyi5427.ngaqing.ui.chrome
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
@@ -33,14 +34,42 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.navigation.NavHostController
 import com.qingyi5427.ngaqing.ui.Routes
 import com.qingyi5427.ngaqing.ui.adaptive.LocalV8LayoutPolicy
+
+/** The dot is a visual accent. Only the actual title is announced as a heading. */
+@Composable
+internal fun EditorialPageTitle(title: String, modifier: Modifier = Modifier, compact: Boolean = false) {
+    val comfortable = LocalV8LayoutPolicy.current.mediumComfortTypography
+    val size = when {
+        compact -> 28.sp
+        comfortable -> 40.sp
+        else -> 34.sp
+    }
+    val line = when {
+        compact -> 34.sp
+        comfortable -> 48.sp
+        else -> 42.sp
+    }
+    Row(modifier, verticalAlignment = Alignment.Bottom) {
+        Text(title, fontSize = size, lineHeight = line, modifier = Modifier.semantics { heading() },
+            fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onBackground)
+        Text(".", fontSize = size, lineHeight = line, modifier = Modifier.clearAndSetSemantics {},
+            fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.primary)
+    }
+}
 
 /** The lightweight root masthead from the V8 HTML. It shares the real root navigation. */
 @Composable
@@ -56,36 +85,36 @@ fun EditorialRootTopBar(
     Row(
         modifier.fillMaxWidth()
             .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top))
-            .heightIn(min = if (wide) 63.dp else 61.dp),
+            .heightIn(min = if (wide) 60.dp else 52.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Text("NGA Qing", fontSize = if (wide) 13.sp else 12.sp,
             fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        if (wide) {
-            Text("  /  $section", fontSize = 12.sp,
+        val showDate = currentRoute == Routes.DISCOVER &&
+            (policy.availableWidthDp - 88f) / LocalDensity.current.fontScale >= 198f
+        if (wide || showDate) {
+            Text("  /  $section", fontSize = 12.sp, modifier = Modifier.weight(1f),
+                maxLines = 1, overflow = TextOverflow.Ellipsis,
                 color = MaterialTheme.colorScheme.onSurfaceVariant)
-        }
-        Spacer(Modifier.weight(1f))
+        } else Spacer(Modifier.weight(1f))
         if (wide) {
             Surface(shape = RoundedCornerShape(13.dp),
                 color = MaterialTheme.colorScheme.surfaceVariant) {
-                Row(Modifier.padding(horizontal = 4.dp), horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-                    listOf(
-                        Routes.DISCOVER to "发现", Routes.BOARDS to "版块",
-                        Routes.FAVORITES to "收藏", Routes.PROFILE to "我的"
-                    ).forEach { (route, label) ->
+                Row(Modifier.selectableGroup().padding(horizontal = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                    rootTabs.forEach { (route, label) ->
                         val selected = route == currentRoute
                         Box(Modifier.heightIn(min = 48.dp)
                             .selectable(selected = selected, role = Role.Tab,
                                 onClick = { if (!selected) nav.openRootTab(route) }),
                             contentAlignment = Alignment.Center) {
-                            Box(Modifier.background(if (selected) MaterialTheme.colorScheme.surface
+                            Box(Modifier.background(if (selected) MaterialTheme.colorScheme.primaryContainer
                                 else Color.Transparent, RoundedCornerShape(10.dp))
-                                .heightIn(min = 36.dp).padding(horizontal = 14.dp),
+                                .heightIn(min = 38.dp).padding(horizontal = 16.dp),
                                 contentAlignment = Alignment.Center) {
-                                Text(label, fontSize = 12.sp,
+                                Text(label, fontSize = 13.sp,
                                     fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                                    color = if (selected) MaterialTheme.colorScheme.onSurface
+                                    color = if (selected) MaterialTheme.colorScheme.onPrimaryContainer
                                         else MaterialTheme.colorScheme.onSurfaceVariant)
                             }
                         }
@@ -94,12 +123,13 @@ fun EditorialRootTopBar(
             }
             Spacer(Modifier.size(16.dp))
         }
-        Box(Modifier.size(48.dp).clickable { menuOpen = true }, contentAlignment = Alignment.Center) {
+        Box(Modifier.size(48.dp).clip(CircleShape).clickable(role = Role.Button) { menuOpen = true },
+            contentAlignment = Alignment.Center) {
             Surface(shape = CircleShape, color = MaterialTheme.colorScheme.surfaceVariant) {
                 Box(Modifier.size(40.dp), contentAlignment = Alignment.Center) {
                     Icon(Icons.Filled.Menu, contentDescription = "打开导航和更多选项",
                         tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(18.dp))
+                        modifier = Modifier.size(21.dp))
                 }
             }
             DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {

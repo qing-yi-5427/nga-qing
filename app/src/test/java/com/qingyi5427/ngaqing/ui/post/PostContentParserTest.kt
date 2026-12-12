@@ -7,6 +7,29 @@ import org.junit.Test
 
 class PostContentParserTest {
     @Test
+    fun plainRepliesMatchFullMarkupHandlingWithoutLosingWhitespaceOrDecodedCharacters() {
+        for (body in listOf("普通回帖", "  中文\n第二行\t", "16:42 赛后", "1/2", "\u200B",
+            "&#8203;数值 &#x1F680;", "&amp;lt; &amp;amp;", "&#99999999;", "长正文".repeat(2_000))) {
+            // An unstyled presentation tag forces the full markup path and is stripped at the end.
+            assertEquals(PostContentParser.parse("[u]$body[/u]"), PostContentParser.parse(body))
+        }
+        assertEquals(emptyList<PostBlock>(), PostContentParser.parse(""))
+        assertEquals(listOf(PostBlock.Link("https://example.org", "https://example.org")),
+            PostContentParser.parse("""https:\/\/example.org"""))
+    }
+
+    @Test
+    fun onlyActualReplyHeadersConsumeTheLegacyReplyGroups() {
+        val blocks = PostContentParser.parse(
+            "[code]Reply to sample[/code][B]Reply to 文字[/B][del]旧[/del]" +
+                "Reply to [pid=12,2,1]Reply[/pid] Post by [uid=9]甲[/uid] 后文",
+            replyTargets = mapOf("12" to PostReplyTarget("甲", 8))
+        )
+        assertEquals(listOf(PostBlock.Code("Reply to sample"), PostBlock.Text("Reply to 文字", bold = true),
+            PostBlock.Text("旧", strike = true), PostBlock.ReplyTo("甲", 8), PostBlock.Text("后文")), blocks)
+    }
+
+    @Test
     fun realShapeBilibiliIframeBecomesVideoLinkAndKeepsFollowingText() {
         val blocks = PostContentParser.parse(
             """开场[iframe src="//player.bilibili.com/player.html?isOutside=true&amp;aid=117410933902333&amp;bvid=BV1mYpb6XEFd&amp;cid=42598141456&amp;p=1" scrolling="no" border="0" frameborder="no" framespacing="0" allowfullscreen="true"][/iframe]后续中文正文"""

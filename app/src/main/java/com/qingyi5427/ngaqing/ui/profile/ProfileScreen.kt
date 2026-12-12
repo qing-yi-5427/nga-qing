@@ -16,7 +16,6 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.navigationBarsPadding
-import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
@@ -40,6 +39,7 @@ import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.Notifications
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -57,7 +57,6 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavHostController
@@ -65,11 +64,11 @@ import com.qingyi5427.ngaqing.ui.Routes
 import com.qingyi5427.ngaqing.ui.adaptive.LocalV8LayoutPolicy
 import com.qingyi5427.ngaqing.ui.adaptive.decideV8LayoutPolicy
 import com.qingyi5427.ngaqing.ui.chrome.AppBottomBar
+import com.qingyi5427.ngaqing.ui.chrome.EditorialPageTitle
 import com.qingyi5427.ngaqing.ui.chrome.EditorialRootTopBar
 import com.qingyi5427.ngaqing.ui.chrome.LocalRootNavigationRail
 import com.qingyi5427.ngaqing.ui.chrome.rememberScrollDockState
-import com.qingyi5427.ngaqing.ui.design.NgaBackdropScope
-import com.qingyi5427.ngaqing.ui.design.ngaBackdropSource
+import com.qingyi5427.ngaqing.ui.chrome.rootDockClearance
 import com.qingyi5427.ngaqing.ui.root.RootViewModel
 import com.qingyi5427.ngaqing.ui.root.ProfileLoadState
 import com.qingyi5427.ngaqing.data.local.AccountDisplay
@@ -91,10 +90,7 @@ fun ProfileScreen(
     val hasDock = !LocalRootNavigationRail.current
     val headerMargin = if (LocalV8LayoutPolicy.current.availableWidthDp >= 600f) 34.dp else 20.dp
     val dockState = rememberScrollDockState()
-    val dockClearance = 96.dp + with(LocalDensity.current) {
-        WindowInsets.navigationBars.getBottom(this).toDp()
-    }
-    NgaBackdropScope {
+    val dockClearance = rootDockClearance()
     Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)
         .nestedScroll(dockState.nestedScrollConnection)
         .then(if (hasDock) Modifier else Modifier.navigationBarsPadding())) {
@@ -112,25 +108,32 @@ fun ProfileScreen(
             val policy = if (suppliedPolicy.availableWidthDp > 0f) suppliedPolicy
                 else decideV8LayoutPolicy(maxWidth.value, maxHeight.value, fontScale)
             val sideBySide = policy.favoriteColumns == 2 && !policy.compactHeight && maxHeight >= 480.dp
+            val compactHeader = maxHeight < 480.dp || fontScale >= 1.5f
             Box(Modifier.fillMaxSize().testTag("profile-scroll")
-                .ngaBackdropSource().verticalScroll(rememberScrollState()),
+                .verticalScroll(rememberScrollState()),
                 contentAlignment = Alignment.TopCenter) {
                 Column(Modifier.widthIn(max = 1120.dp).fillMaxWidth()
                     .padding(horizontal = margin)
                     .padding(bottom = if (hasDock) dockClearance else 24.dp)) {
-                    ProfileMasthead()
-                    if (display.uid.isBlank()) TextButton(onClick = { nav.navigate(Routes.LOGIN) }) {
-                        Text("登录 NGA")
+                    ProfileMasthead(compactHeader)
+                    @Composable fun Identity(modifier: Modifier) {
+                        if (display.uid.isBlank()) {
+                            Button(onClick = { nav.navigate(Routes.LOGIN) },
+                                modifier = modifier.heightIn(min = 48.dp).testTag("profile-identity")) {
+                                Text("登录 NGA")
+                            }
+                        } else ProfileIdentity(display, profileLoad, { root.refreshOwnProfile() },
+                            onAvatarLoadError, modifier, onOpenProfile = {
+                                nav.navigate(Routes.userRoute(display.uid, display.username.ifBlank { display.uid }))
+                            })
                     }
                     if (sideBySide) {
                         Row(horizontalArrangement = Arrangement.spacedBy(18.dp)) {
-                            ProfileIdentity(display, profileLoad, { root.refreshOwnProfile() },
-                                onAvatarLoadError, Modifier.weight(0.39f).heightIn(min = 260.dp))
+                            Identity(Modifier.weight(0.39f))
                             ProfileEntries(nav, Modifier.weight(0.61f), hasDrafts)
                         }
                     } else {
-                        ProfileIdentity(display, profileLoad, { root.refreshOwnProfile() },
-                            onAvatarLoadError, Modifier.fillMaxWidth())
+                        Identity(Modifier.fillMaxWidth())
                         Spacer(Modifier.height(18.dp))
                         ProfileEntries(nav, Modifier.fillMaxWidth(), hasDrafts)
                     }
@@ -142,22 +145,12 @@ fun ProfileScreen(
         AppBottomBar(nav, Routes.PROFILE, visible = dockState.visible)
     }
     }
-    }
 }
 
 @Composable
-private fun ProfileMasthead() {
-    Column(Modifier.fillMaxWidth().padding(top = 18.dp, bottom = 24.dp)) {
-        Text("ACCOUNT  ·  NGA QING", style = MaterialTheme.typography.labelSmall,
-            fontWeight = FontWeight.SemiBold, letterSpacing = 1.sp,
-            color = MaterialTheme.colorScheme.onSurfaceVariant)
-        Spacer(Modifier.height(7.dp))
-        Row(verticalAlignment = Alignment.Bottom) {
-            Text("我的", style = MaterialTheme.typography.headlineLarge,
-                fontWeight = FontWeight.Medium, color = MaterialTheme.colorScheme.onBackground)
-            Text(".", style = MaterialTheme.typography.headlineLarge,
-                fontWeight = FontWeight.Medium, color = MaterialTheme.colorScheme.primary)
-        }
+private fun ProfileMasthead(compact: Boolean) {
+    Column(Modifier.fillMaxWidth().padding(top = 8.dp, bottom = if (compact) 14.dp else 20.dp)) {
+        EditorialPageTitle("我的", compact = compact)
         Spacer(Modifier.height(7.dp))
         Text("账号、阅读记录与社区消息", style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -170,7 +163,8 @@ private fun ProfileIdentity(
     load: ProfileLoadState,
     onRetry: () -> Unit,
     onAvatarLoadError: ((Throwable) -> Unit)?,
-    modifier: Modifier
+    modifier: Modifier,
+    onOpenProfile: () -> Unit
 ) {
     val name = display.username
     val uid = display.uid
@@ -180,11 +174,7 @@ private fun ProfileIdentity(
     Column(modifier.testTag("profile-identity")
         .background(MaterialTheme.colorScheme.surface, cardShape)
         .border(1.dp, MaterialTheme.colorScheme.outlineVariant, cardShape)
-        .padding(horizontal = 20.dp, vertical = 22.dp)) {
-        Text("个人空间", style = MaterialTheme.typography.labelMedium,
-            fontWeight = FontWeight.SemiBold,
-            color = MaterialTheme.colorScheme.onSurfaceVariant)
-        Spacer(Modifier.height(20.dp))
+        .padding(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 4.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Box(
                 Modifier.size(64.dp).clip(CircleShape)
@@ -232,12 +222,18 @@ private fun ProfileIdentity(
                 }
             }
         }
-        Spacer(Modifier.height(22.dp))
+        Spacer(Modifier.height(12.dp))
         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-        Spacer(Modifier.height(14.dp))
-        Text("账号切换与退出可在设置中管理。",
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Row(
+            Modifier.fillMaxWidth().heightIn(min = 48.dp).clickable(onClick = onOpenProfile)
+                .padding(vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text("我的论坛主页", style = MaterialTheme.typography.labelLarge,
+                color = MaterialTheme.colorScheme.primary, modifier = Modifier.weight(1f))
+            Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = null,
+                tint = MaterialTheme.colorScheme.primary)
+        }
     }
 }
 
@@ -251,11 +247,11 @@ private fun ProfileEntries(nav: NavHostController, modifier: Modifier, hasDrafts
         Column(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surface, cardShape)
             .border(1.dp, MaterialTheme.colorScheme.outlineVariant, cardShape)
             .padding(horizontal = 15.dp)) {
-            ProfileRow("消息与关注", "提醒、私信和关注主题", Icons.Outlined.Notifications) {
+            ProfileRow("消息与关注", "提醒、私信与关注", Icons.Outlined.Notifications) {
                 nav.navigate(Routes.COMMUNITY)
             }
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-            ProfileRow("浏览历史", "接着阅读看过的帖子", Icons.Outlined.History) {
+            ProfileRow("浏览历史", "继续上次阅读", Icons.Outlined.History) {
                 nav.navigate(Routes.HISTORY)
             }
             if (hasDrafts) {
@@ -270,7 +266,7 @@ private fun ProfileEntries(nav: NavHostController, modifier: Modifier, hasDrafts
         Column(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surface, cardShape)
             .border(1.dp, MaterialTheme.colorScheme.outlineVariant, cardShape)
             .padding(horizontal = 15.dp)) {
-            ProfileRow("设置与阅读偏好", "账号、外观与内容过滤", Icons.Filled.Settings) {
+            ProfileRow("设置与阅读偏好", "账号、外观与屏蔽", Icons.Filled.Settings) {
                 nav.navigate(Routes.SETTINGS)
             }
         }
@@ -283,7 +279,7 @@ private fun ProfileRow(label: String, detail: String, icon: ImageVector, onClick
         Modifier.fillMaxWidth().heightIn(min = 76.dp).clickable(onClick = onClick)
             .padding(vertical = 12.dp, horizontal = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(16.dp)
+        horizontalArrangement = Arrangement.spacedBy(10.dp)
     ) {
         Box(Modifier.size(40.dp).background(MaterialTheme.colorScheme.primaryContainer,
             RoundedCornerShape(12.dp)), contentAlignment = Alignment.Center) {

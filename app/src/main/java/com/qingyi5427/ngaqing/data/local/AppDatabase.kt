@@ -113,6 +113,12 @@ interface HistoryDao {
     @Query("SELECT * FROM history WHERE ownerUid = :ownerUid ORDER BY lastVisited DESC")
     fun all(ownerUid: String): Flow<List<HistoryEntity>>
 
+    @Query("SELECT * FROM history WHERE ownerUid = :ownerUid ORDER BY lastVisited DESC LIMIT 1")
+    fun latest(ownerUid: String): Flow<List<HistoryEntity>>
+
+    @Query("SELECT tid FROM history WHERE ownerUid = :ownerUid")
+    fun visitedTids(ownerUid: String): Flow<List<String>>
+
     @Query("SELECT * FROM history WHERE ownerUid = :ownerUid AND tid = :tid LIMIT 1")
     suspend fun get(ownerUid: String, tid: String): HistoryEntity?
 
@@ -131,7 +137,7 @@ interface HistoryDao {
     suspend fun updateMetadata(ownerUid: String, tid: String, title: String,
                                author: String, fid: String, visited: Long)
 
-    @Query("UPDATE history SET lastFloor = :floor WHERE ownerUid = :ownerUid AND tid = :tid")
+    @Query("UPDATE history SET lastFloor = :floor WHERE ownerUid = :ownerUid AND tid = :tid AND lastFloor != :floor")
     suspend fun updateFloor(ownerUid: String, tid: String, floor: Int)
 
     @Query("DELETE FROM history WHERE ownerUid = :ownerUid AND tid = :tid")
@@ -160,13 +166,19 @@ data class ResponseCacheEntity(
     val ownerUid: String = ""
 )
 
+data class CacheUsage(val total: Long, val posts: Long, val notifications: Long, val bytes: Long)
+
 @Dao
 interface ResponseCacheDao {
     @Query("SELECT COUNT(*) FROM response_cache WHERE ownerUid = :owner AND `key` LIKE :pattern")
     suspend fun count(owner: String, pattern: String): Int
 
-    @Query("SELECT COALESCE(SUM(length(CAST(payload AS BLOB))), 0) FROM response_cache WHERE ownerUid = :owner")
-    suspend fun bytes(owner: String): Long
+    @Query("""SELECT COUNT(*) AS total,
+        COUNT(CASE WHEN `key` LIKE 'posts:%' THEN 1 END) AS posts,
+        COUNT(CASE WHEN `key` LIKE 'notification:%' THEN 1 END) AS notifications,
+        COALESCE(SUM(length(CAST(payload AS BLOB))), 0) AS bytes
+        FROM response_cache WHERE ownerUid = :owner""")
+    suspend fun usage(owner: String): CacheUsage
 
     @Query("DELETE FROM response_cache WHERE ownerUid = :owner AND `key` LIKE :pattern")
     suspend fun clearGroup(owner: String, pattern: String)
@@ -211,6 +223,9 @@ data class DraftEntity(
 
 @Dao
 interface DraftDao {
+    @Query("SELECT EXISTS(SELECT 1 FROM drafts WHERE ownerUid = :ownerUid)")
+    fun hasDrafts(ownerUid: String): Flow<Boolean>
+
     @Query("SELECT * FROM drafts WHERE ownerUid = :ownerUid AND `key` = :key LIMIT 1")
     suspend fun get(ownerUid: String, key: String): DraftEntity?
 

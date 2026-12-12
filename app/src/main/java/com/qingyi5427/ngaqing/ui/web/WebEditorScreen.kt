@@ -73,6 +73,7 @@ fun WebEditorScreen(
     viewModel: WebEditorViewModel = hiltViewModel()
 ) {
     val cookiesReady by viewModel.cookiesReady.collectAsStateWithLifecycle()
+    val syncFailed by viewModel.syncFailed.collectAsStateWithLifecycle()
     val context = LocalContext.current
     val draftSource = remember(nav) { nav.previousBackStackEntry?.savedStateHandle }
     val nativeReply = remember(viewModel) {
@@ -88,12 +89,16 @@ fun WebEditorScreen(
     var pageError by remember { mutableStateOf(false) }
     var pageVersion by remember { mutableStateOf(0) }
     var prefillStarted by remember { mutableStateOf(-1) }
+    fun finishFileChoice(selection: Array<Uri>?) {
+        val pending = fileCallback ?: return
+        fileCallback = null
+        pending.onReceiveValue(selection)
+    }
     val filePicker = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
         val selected = if (result.resultCode == Activity.RESULT_OK) {
             WebChromeClient.FileChooserParams.parseResult(result.resultCode, result.data)
         } else null
-        fileCallback?.onReceiveValue(selected)
-        fileCallback = null
+        finishFileChoice(selected)
     }
 
     fun goBack() {
@@ -155,6 +160,7 @@ fun WebEditorScreen(
                 modifier = Modifier.weight(1f).padding(end = 8.dp))
             Text(
                 when {
+                    syncFailed -> "账号同步失败"
                     !cookiesReady -> "同步账号中"
                     pageError -> "连接失败"
                     pageLoading -> "加载中"
@@ -167,7 +173,7 @@ fun WebEditorScreen(
             )
         }
         if (nativeReply != null &&
-            (pageError || replyFormState == ReplyFormState.Edited || replyFormState == ReplyFormState.Unavailable)) {
+            (syncFailed || pageError || replyFormState == ReplyFormState.Edited || replyFormState == ReplyFormState.Unavailable)) {
             Row(Modifier.padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
                 if (replyFormState == ReplyFormState.Unavailable && !pageError) {
                     TextButton(onClick = ::reloadPage) { Text("重试") }
@@ -192,9 +198,14 @@ fun WebEditorScreen(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = androidx.compose.foundation.layout.Arrangement.Center
             ) {
-                CircularProgressIndicator()
-                Text("正在同步登录状态", modifier = Modifier.padding(top = 16.dp),
-                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+                if (syncFailed) {
+                    Text("无法确认当前账号，网页尚未打开")
+                    TextButton(onClick = viewModel::syncCookies) { Text("重新同步") }
+                } else {
+                    CircularProgressIndicator()
+                    Text("正在同步登录状态", modifier = Modifier.padding(top = 16.dp),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
             }
         } else {
             Box(Modifier.fillMaxSize()) {
@@ -247,7 +258,8 @@ fun WebEditorScreen(
                                 callback: ValueCallback<Array<Uri>>?,
                                 params: FileChooserParams?
                             ): Boolean {
-                                fileCallback?.onReceiveValue(null)
+                                // A picker result belongs to the WebView that opened it.
+                                if (callback == null || view !== webView || fileCallback != null) return false
                                 fileCallback = callback
                                 val intent = runCatching { params?.createIntent() }
                                     .getOrNull() ?: Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
@@ -255,14 +267,12 @@ fun WebEditorScreen(
                                     type = "image/*"
                                     putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
                                 }
-                                return runCatching {
+                                try {
                                     filePicker.launch(intent)
-                                    true
-                                }.getOrElse {
-                                    fileCallback?.onReceiveValue(null)
-                                    fileCallback = null
-                                    false
+                                } catch (_: RuntimeException) {
+                                    finishFileChoice(null)
                                 }
+                                return true
                             }
                         }
                         loadUrl(viewModel.url)
@@ -297,7 +307,7 @@ fun WebEditorScreen(
         onDispose {
             val old = webView
             webView = null
-            fileCallback?.onReceiveValue(null)
+            finishFileChoice(null)
             old?.stopLoading()
             old?.destroy()
         }

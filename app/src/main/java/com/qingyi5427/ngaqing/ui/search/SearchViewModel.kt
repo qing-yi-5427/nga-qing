@@ -56,7 +56,7 @@ class SearchViewModel @Inject constructor(
         _boardDirectory.value = BoardDirectoryState.Loading
         directoryJob = viewModelScope.launch {
             try {
-                val groups = repo.cachedCategory().ifEmpty { repo.getCategory().getOrThrow() }
+                val groups = repo.cachedCategory().ifEmpty { repo.fetchCategory().getOrThrow() }
                 _boardDirectory.value = if (groups.isEmpty()) BoardDirectoryState.Unavailable
                     else BoardDirectoryState.Ready(groups)
             } catch (e: CancellationException) {
@@ -67,8 +67,15 @@ class SearchViewModel @Inject constructor(
         }
     }
 
+    fun onQueryEdited(text: String) {
+        val active = submitted ?: return
+        if (text.trim() != active.key) search("")
+    }
+
     fun search(key: String, fid: String? = null, stid: String? = null) {
         val k = key.trim()
+        val query = Query(k, fid, stid)
+        if (_uiState.value == SearchUiState.Loading && submitted == query) return
         searchJob?.cancel()
         val request = ++generation
         if (k.isBlank()) {
@@ -76,7 +83,6 @@ class SearchViewModel @Inject constructor(
             _uiState.value = SearchUiState.Empty
             return
         }
-        val query = Query(k, fid, stid)
         submitted = query
         _uiState.value = SearchUiState.Loading
         searchJob = viewModelScope.launch {

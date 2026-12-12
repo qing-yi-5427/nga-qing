@@ -19,7 +19,7 @@ import javax.inject.Inject
 
 sealed interface BoardUiState {
     data object Loading : BoardUiState
-    data class Success(val groups: List<BoardGroup>) : BoardUiState
+    data class Success(val groups: List<BoardGroup>, val refreshFailed: Boolean = false) : BoardUiState
     data class Error(val raw: String?, val msg: String) : BoardUiState
 }
 
@@ -60,13 +60,11 @@ class BoardViewModel @Inject constructor(
                     _isRefreshing.value = true
                 }
             }
-            repo.getCategory()
+            repo.fetchCategory()
                 .onSuccess { groups ->
                     if (request != generation) return@onSuccess
                     if (groups.isEmpty()) {
-                        if (_uiState.value !is BoardUiState.Success) {
-                            _uiState.value = BoardUiState.Error(null, "暂无可显示的版块")
-                        }
+                        showFailure("暂无可显示的版块")
                     } else {
                         _uiState.value = BoardUiState.Success(groups)
                     }
@@ -74,15 +72,20 @@ class BoardViewModel @Inject constructor(
                 }
                 .onFailure { e ->
                     if (request != generation) return@onFailure
-                    if (_uiState.value !is BoardUiState.Success) {
-                        _uiState.value = BoardUiState.Error(null, e.message ?: "加载失败")
-                    }
+                    showFailure(e.message ?: "加载失败")
                     _isRefreshing.value = false
                 }
         }
     }
 
-    fun refresh() = load(showLoading = false)
+    private fun showFailure(message: String) {
+        val previous = _uiState.value as? BoardUiState.Success
+        _uiState.value = previous?.copy(refreshFailed = true) ?: BoardUiState.Error(null, message)
+    }
+
+    fun refresh() {
+        if (!_isRefreshing.value) load(showLoading = false)
+    }
 
     fun saveScrollPosition(index: Int, offset: Int) {
         savedStateHandle[SCROLL_INDEX] = index.coerceAtLeast(0)

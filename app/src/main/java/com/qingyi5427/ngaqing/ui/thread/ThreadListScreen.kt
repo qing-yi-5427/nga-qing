@@ -30,7 +30,9 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.windowInsetsPadding
-import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
@@ -40,7 +42,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Search
-import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.FilterList
 import androidx.compose.material.icons.filled.MoreHoriz
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.Star
@@ -67,6 +69,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -83,6 +86,10 @@ import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.lerp
@@ -158,6 +165,7 @@ fun ThreadListScreen(
     val isRefreshing by viewModel.isRefreshing.collectAsStateWithLifecycle()
     val isFavoriteBoard by viewModel.isFavoriteBoard.collectAsStateWithLifecycle()
     val headerHiddenFraction by viewModel.headerHiddenFraction.collectAsStateWithLifecycle()
+    val boardInToolbar by remember(viewModel) { derivedStateOf { headerHiddenFraction >= 0.44f } }
     val visitedTids by viewModel.visitedTids.collectAsStateWithLifecycle()
     val boardName = remember(viewModel.name) { stripHtml(viewModel.name) }
     // The same list appears in its own destination and beside a post. The ViewModel's
@@ -166,6 +174,7 @@ fun ThreadListScreen(
         LazyListState(viewModel.initialScrollIndex, viewModel.initialScrollOffset)
     }
     var headerHeightPx by remember(viewModel) { mutableIntStateOf(0) }
+    val headerDragState = rememberScrollableState { 0f }
     val headerScrollConnection = remember(viewModel) {
         object : NestedScrollConnection {
             override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
@@ -183,16 +192,18 @@ fun ThreadListScreen(
     var sortMenuOpen by remember { mutableStateOf(false) }
     var topMenuOpen by remember { mutableStateOf(false) }
 
-    LaunchedEffect(listState) {
+    val canPrefetch = (state as? ThreadUiState.Success)?.let {
+        it.page < it.totalPages && it.loadError == null && !isRefreshing
+    } == true
+    LaunchedEffect(listState, canPrefetch) {
+        if (!canPrefetch) return@LaunchedEffect
         snapshotFlow {
-            (listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1) to isRefreshing
-        }.distinctUntilChanged().collect { (last, refreshing) ->
             val info = listState.layoutInfo
             val total = info.totalItemsCount
-            val visible = info.visibleItemsInfo.size
-            if (!refreshing && total > 0 && visible < total && last >= total - 5) {
-                viewModel.loadMore()
-            }
+            total > 0 && info.visibleItemsInfo.size < total &&
+                (info.visibleItemsInfo.lastOrNull()?.index ?: -1) >= total - 5
+        }.collect { nearEnd ->
+            if (nearEnd) viewModel.loadMore()
         }
     }
 
@@ -235,8 +246,8 @@ fun ThreadListScreen(
             Row(
                 Modifier.fillMaxWidth().testTag("thread-top-bar")
                     .background(MaterialTheme.colorScheme.background)
-                    .heightIn(min = if (alongsideReader) 72.dp else 70.dp)
-                    .padding(horizontal = if (alongsideReader) 14.dp else 21.dp),
+                    .heightIn(min = 64.dp)
+                    .padding(start = if (alongsideReader) 16.dp else 20.dp, end = 8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Row(
@@ -255,41 +266,34 @@ fun ThreadListScreen(
                     horizontalArrangement = Arrangement.spacedBy(9.dp)
                 ) {
                     Surface(
-                        modifier = Modifier.size(35.dp),
+                        modifier = Modifier.size(34.dp).clearAndSetSemantics { },
                         color = MaterialTheme.colorScheme.onSurface,
                         contentColor = MaterialTheme.colorScheme.surface,
                         shape = RoundedCornerShape(11.dp)
                     ) {
                         Box(contentAlignment = Alignment.Center) {
-                            Text("Q.", fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                            Text("Q.", fontSize = with(LocalDensity.current) { 18.dp.toSp() }, fontWeight = FontWeight.Bold)
                         }
                     }
-                    Column(Modifier.weight(1f)) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text("NGA Qing",
-                                style = MaterialTheme.typography.labelLarge,
-                                fontWeight = FontWeight.SemiBold,
-                                maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            Icon(Icons.Filled.KeyboardArrowDown, null,
-                                Modifier.size(14.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
-                        }
-                        Text("$boardName · 主题列表",
-                            fontSize = 11.sp, lineHeight = 15.sp,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    }
+                    Text(if (boardInToolbar) boardName else "版块目录",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false))
+                    Icon(Icons.Filled.KeyboardArrowDown, null,
+                        Modifier.size(18.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
                 IconButton(onClick = { nav.navigate(Routes.newTopicRoute(viewModel.fid, viewModel.name, viewModel.stid)) },
                     modifier = Modifier.size(48.dp)) {
-                    Surface(shape = CircleShape, color = MaterialTheme.colorScheme.surfaceVariant) {
+                    Surface(shape = CircleShape, color = MaterialTheme.colorScheme.primaryContainer) {
                         Box(Modifier.size(36.dp), contentAlignment = Alignment.Center) {
-                            Icon(Icons.Filled.Edit, contentDescription = "发主题", Modifier.size(17.dp),
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Icon(Icons.Filled.Edit, contentDescription = "发主题", Modifier.size(19.dp),
+                                tint = MaterialTheme.colorScheme.primary)
                         }
                     }
                 }
                 Box {
-                    IconButton(onClick = { topMenuOpen = true }, modifier = Modifier.size(40.dp)) {
+                    IconButton(onClick = { topMenuOpen = true }, modifier = Modifier.size(48.dp)) {
                         Icon(Icons.Filled.MoreHoriz, contentDescription = "版块更多操作",
                             modifier = Modifier.size(20.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
@@ -319,7 +323,7 @@ fun ThreadListScreen(
                     Modifier.onSizeChanged { headerHeightPx = it.height }
                         // The tools remain a drag surface when a short window leaves
                         // little or no list viewport. The parent consumes the same travel.
-                        .scrollable(rememberScrollableState { 0f }, Orientation.Vertical)
+                    .scrollable(headerDragState, Orientation.Vertical)
                         .testTag("thread-header")
                 ) {
                     ForumLevelNavigation(
@@ -332,7 +336,7 @@ fun ThreadListScreen(
                         sortMenuOpen = sortMenuOpen,
                         onSortMenuChange = { sortMenuOpen = it },
                         onSortChange = { newSort ->
-                            if (sort != newSort) {
+                            if (recommendedOnly || sort != newSort) {
                                 viewModel.setSort(newSort)
                                 viewModel.resetScrollPosition()
                                 scope.launch { listState.scrollToItem(0) }
@@ -363,18 +367,47 @@ fun ThreadListScreen(
                     is ThreadUiState.Loading -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                         CircularProgressIndicator()
                     }
-                    is ThreadUiState.Error -> LoadError(current.msg, viewModel::loadInitial)
+                    is ThreadUiState.Error -> {
+                        if (current.msg.contains("HTTP 403", ignoreCase = true)) {
+                            val session by root.authSession.collectAsStateWithLifecycle()
+                            val guest = session?.uid?.isBlank() == true
+                            NgaStatePanel(
+                                title = "暂时无法访问这个版块",
+                                description = if (guest) "部分版块需要登录或特定权限，也可以稍后重试。"
+                                    else "请确认当前账号有访问权限，或稍后重试。",
+                                actionLabel = if (guest) "登录 NGA" else "重试",
+                                onAction = if (guest) ({ nav.navigate(Routes.LOGIN) }) else viewModel::loadInitial,
+                                secondaryLabel = if (guest) "重试" else null,
+                                onSecondary = viewModel::loadInitial
+                            )
+                        } else LoadError(current.msg, viewModel::loadInitial)
+                    }
                     is ThreadUiState.Success -> {
                         val filtered = remember(current.threads, blockedUsers, blockedKeywords) {
+                            if (blockedUsers.isEmpty() && blockedKeywords.isEmpty()) return@remember current.threads
                             current.threads.filterNot { thread ->
                                 blockedUsers.contains(thread.author) ||
                                     blockedKeywords.any { thread.subject.contains(it, ignoreCase = true) }
                             }
                         }
                         if (filtered.isEmpty()) {
+                            val more = current.page < current.totalPages
+                            val busy = isRefreshing || current.isLoadingMore
                             NgaStatePanel(
-                                title = "暂无主题",
-                                description = "没有符合当前条件的主题。可切换筛选或下拉刷新。"
+                                title = if (current.threads.isEmpty()) "暂无主题" else "已隐藏本页全部主题",
+                                description = when {
+                                    current.isLoadingMore -> "正在加载下一页…"
+                                    current.loadError != null -> current.loadError
+                                    current.threads.isNotEmpty() -> "可在设置中调整屏蔽的用户或关键词。"
+                                    else -> "没有符合当前条件的主题。可切换筛选或下拉刷新。"
+                                },
+                                actionLabel = when {
+                                    busy -> null
+                                    current.loadError != null -> "重试加载下一页"
+                                    more -> "加载下一页"
+                                    else -> "刷新"
+                                },
+                                onAction = if (more) viewModel::retryMore else viewModel::refresh
                             )
                         } else {
                             LazyColumn(
@@ -413,7 +446,7 @@ fun ThreadListScreen(
                                     }
                                     HorizontalDivider(
                                         color = MaterialTheme.colorScheme.outlineVariant,
-                                        modifier = Modifier.padding(start = 20.dp)
+                                        modifier = Modifier.padding(start = if (alongsideReader) 16.dp else 20.dp)
                                     )
                                 }
                                 when {
@@ -439,6 +472,13 @@ fun ThreadListScreen(
                                             modifier = Modifier.fillMaxWidth().padding(20.dp)
                                         )
                                     }
+                                    else -> item(key = "load-next", contentType = "pagination") {
+                                        Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                                            TextButton(onClick = viewModel::loadMore, enabled = !isRefreshing) {
+                                                Text("加载下一页（${current.page}/${current.totalPages}）")
+                                            }
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -450,10 +490,23 @@ fun ThreadListScreen(
             val header = children[0].measure(
                 constraints.copy(minHeight = 0, maxHeight = Constraints.Infinity)
             )
-            val hidden = (header.height * headerHiddenFraction).roundToInt().coerceIn(0, header.height)
-            val viewportHeight = (constraints.maxHeight - header.height + hidden).coerceAtLeast(0)
+            // Keep list constraints stable during a drag. Only placement follows each pixel.
+            // Use the exact viewport when idle or near the tail, where a larger measurement
+            // could move the anchored item upwards to fill space below the last row.
+            val moving = listState.isScrollInProgress || headerDragState.isScrollInProgress
+            val fullHeight = constraints.maxHeight
+            val hasRoom = moving && blockedUsers.isEmpty() && blockedKeywords.isEmpty() &&
+                canTranslateThreadList(
+                    (state as? ThreadUiState.Success)?.threads?.size ?: 0,
+                    listState.firstVisibleItemIndex, fullHeight, NgaDimensions.minimumTouch.roundToPx()
+                )
+            val viewportHeight = if (hasRoom) fullHeight else {
+                val hidden = (header.height * headerHiddenFraction).roundToInt().coerceIn(0, header.height)
+                (fullHeight - header.height + hidden).coerceAtLeast(0)
+            }
             val list = children[1].measure(Constraints.fixed(constraints.maxWidth, viewportHeight))
             layout(constraints.maxWidth, constraints.maxHeight) {
+                val hidden = (header.height * headerHiddenFraction).roundToInt().coerceIn(0, header.height)
                 header.place(0, -hidden)
                 list.place(0, header.height - hidden)
             }
@@ -485,12 +538,12 @@ private fun ForumLevelNavigation(
     onOpenBoard: (Board) -> Unit
 ) {
     var boardSheetOpen by remember { mutableStateOf(false) }
-    val sidePadding = if (alongsideReader) 17.dp else 21.dp
+    val sidePadding = if (alongsideReader) 16.dp else 20.dp
     val comfort = LocalV8LayoutPolicy.current.mediumComfortTypography && !alongsideReader
     Column(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.background)) {
         Row(
             Modifier.fillMaxWidth().padding(start = sidePadding, end = sidePadding,
-                top = if (alongsideReader) 6.dp else 9.dp),
+                top = if (alongsideReader) 4.dp else 6.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Text(boardName, fontSize = if (alongsideReader) 24.sp else if (comfort) 34.sp else 29.sp,
@@ -498,7 +551,7 @@ private fun ForumLevelNavigation(
                 fontWeight = FontWeight.Medium,
                 color = MaterialTheme.colorScheme.onSurface,
                 maxLines = 1, overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f))
+                modifier = Modifier.weight(1f).semantics { heading() })
             if (subBoards.isNotEmpty()) {
                 TextButton(onClick = { boardSheetOpen = true },
                     modifier = Modifier.heightIn(min = NgaDimensions.minimumTouch)) {
@@ -508,51 +561,47 @@ private fun ForumLevelNavigation(
         }
         Row(
             Modifier.fillMaxWidth().padding(horizontal = sidePadding)
-                .padding(top = if (alongsideReader) 13.dp else 15.dp,
-                    bottom = if (alongsideReader) 13.dp else 18.dp)
-                .heightIn(min = if (alongsideReader) 38.dp else if (comfort) 49.dp else 40.dp)
-                .background(MaterialTheme.colorScheme.surfaceVariant, RoundedCornerShape(11.dp))
-                .clickable(onClick = onSearch)
+                .padding(top = 12.dp, bottom = 6.dp)
+                .heightIn(min = NgaDimensions.minimumTouch)
+                .clip(RoundedCornerShape(12.dp))
+                .background(MaterialTheme.colorScheme.surfaceVariant)
+                .clickable(role = Role.Button, onClick = onSearch)
                 .semantics { contentDescription = "搜索本版" }
                 .padding(horizontal = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(9.dp)
         ) {
-            Icon(Icons.Filled.Search, contentDescription = null, modifier = Modifier.size(17.dp),
+            Icon(Icons.Filled.Search, contentDescription = null, modifier = Modifier.size(20.dp),
                 tint = MaterialTheme.colorScheme.onSurfaceVariant)
-            Text("搜索版内主题", style = MaterialTheme.typography.bodySmall,
+            Text("搜索版内主题", style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         Row(
-            Modifier.fillMaxWidth().padding(horizontal = if (alongsideReader) 14.dp else 20.dp),
+            Modifier.fillMaxWidth().selectableGroup().padding(start = sidePadding, end = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(if (alongsideReader) 6.dp else 17.dp)
+            horizontalArrangement = Arrangement.spacedBy(if (alongsideReader) 2.dp else 6.dp)
         ) {
             ForumTextTab(selected = !recommendedOnly && sort == ThreadSort.LAST_REPLY,
-                onClick = {
-                    if (recommendedOnly) onRecommendedChange(false)
-                    if (sort != ThreadSort.LAST_REPLY) onSortChange(ThreadSort.LAST_REPLY)
-                }, label = "最新", segmented = alongsideReader)
+                onClick = { onSortChange(ThreadSort.LAST_REPLY) },
+                label = "新回复", segmented = alongsideReader)
             ForumTextTab(selected = !recommendedOnly && sort == ThreadSort.POST_DATE,
-                onClick = {
-                    if (recommendedOnly) onRecommendedChange(false)
-                    if (sort != ThreadSort.POST_DATE) onSortChange(ThreadSort.POST_DATE)
-                }, label = "发帖", segmented = alongsideReader)
+                onClick = { onSortChange(ThreadSort.POST_DATE) },
+                label = "新帖", segmented = alongsideReader)
             ForumTextTab(selected = recommendedOnly,
                 onClick = { onRecommendedChange(true) }, label = "精华", segmented = alongsideReader)
             Spacer(Modifier.weight(1f))
             Box {
-                IconButton(onClick = { onSortMenuChange(true) }, modifier = Modifier.size(40.dp)) {
-                    Icon(Icons.Filled.MoreHoriz, contentDescription = "排序选项", Modifier.size(18.dp),
+                IconButton(onClick = { onSortMenuChange(true) }, modifier = Modifier.size(NgaDimensions.minimumTouch)) {
+                    Icon(Icons.Filled.FilterList, contentDescription = "排序选项", Modifier.size(22.dp),
                         tint = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
                 DropdownMenu(expanded = sortMenuOpen, onDismissRequest = { onSortMenuChange(false) }) {
                     DropdownMenuItem(text = { Text("按最后回复排序") },
-                        leadingIcon = { if (sort == ThreadSort.LAST_REPLY) Icon(Icons.Filled.Check, null) },
-                        onClick = { onSortMenuChange(false); onRecommendedChange(false); onSortChange(ThreadSort.LAST_REPLY) })
+                        leadingIcon = { if (!recommendedOnly && sort == ThreadSort.LAST_REPLY) Icon(Icons.Filled.Check, null) },
+                        onClick = { onSortMenuChange(false); onSortChange(ThreadSort.LAST_REPLY) })
                     DropdownMenuItem(text = { Text("按发帖时间排序") },
-                        leadingIcon = { if (sort == ThreadSort.POST_DATE) Icon(Icons.Filled.Check, null) },
-                        onClick = { onSortMenuChange(false); onRecommendedChange(false); onSortChange(ThreadSort.POST_DATE) })
+                        leadingIcon = { if (!recommendedOnly && sort == ThreadSort.POST_DATE) Icon(Icons.Filled.Check, null) },
+                        onClick = { onSortMenuChange(false); onSortChange(ThreadSort.POST_DATE) })
                 }
             }
         }
@@ -595,7 +644,7 @@ private fun ForumTextTab(selected: Boolean, onClick: () -> Unit, label: String,
     segmented: Boolean = false) {
     val accent = MaterialTheme.colorScheme.primary
     Box(
-        Modifier.heightIn(min = NgaDimensions.minimumTouch)
+        Modifier.heightIn(min = NgaDimensions.minimumTouch).widthIn(min = NgaDimensions.minimumTouch)
             .drawBehind {
                 if (selected && !segmented) {
                     drawRect(
@@ -605,23 +654,29 @@ private fun ForumTextTab(selected: Boolean, onClick: () -> Unit, label: String,
                     )
                 }
             }
-            .semantics { this.selected = selected }
-            .clickable(onClick = onClick)
-            .padding(horizontal = if (segmented) 9.dp else 3.dp),
+            .selectable(selected = selected, role = Role.Tab, onClick = onClick),
         contentAlignment = Alignment.Center
     ) {
         Surface(shape = RoundedCornerShape(if (segmented) 8.dp else 0.dp),
             color = if (segmented && selected) MaterialTheme.colorScheme.surface
                 else androidx.compose.ui.graphics.Color.Transparent) {
-            Text(label, fontSize = 12.sp, lineHeight = 17.sp,
+            Text(label, fontSize = 14.sp, lineHeight = 20.sp,
                 fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
                 color = if (selected && !segmented) MaterialTheme.colorScheme.primary
                     else if (selected) MaterialTheme.colorScheme.onSurface
                     else MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(horizontal = if (segmented) 7.dp else 0.dp,
+                modifier = Modifier.padding(horizontal = if (segmented && LocalDensity.current.fontScale < 1.3f) 8.dp else 0.dp,
                     vertical = if (segmented) 7.dp else 0.dp))
         }
     }
+}
+
+internal fun canTranslateThreadList(
+    rowCount: Int, firstIndex: Int, viewportHeightPx: Int, minRowHeightPx: Int
+): Boolean {
+    // The current row can be clipped to the last pixel. Count only the rows below it.
+    val fullRows = (rowCount - firstIndex - 1).coerceAtLeast(0)
+    return fullRows.toLong() * minRowHeightPx > viewportHeightPx
 }
 
 @Composable
@@ -632,84 +687,95 @@ private fun ThreadRow(
     compactPane: Boolean,
     onClick: () -> Unit
 ) {
-    val selection = remember { Animatable(0f) }
-    LaunchedEffect(selected) {
-        val target = if (selected) 1f else 0f
-        if (selection.value != target) selection.animateTo(target, tween(NgaMotion.StateMillis))
-    }
     val rowBackground = if (compactPane) MaterialTheme.colorScheme.background
         else MaterialTheme.colorScheme.surface
-    val selectedBackground = MaterialTheme.colorScheme.primaryContainer
-    val accent = MaterialTheme.colorScheme.primary
     val comfortable = LocalV8LayoutPolicy.current.mediumComfortTypography && !compactPane
-    val author = formatAuthorName(item.author)
-    val horizontal = if (compactPane) 12.dp else 21.dp
-    Column(
-        Modifier.fillMaxWidth()
-            .drawBehind {
-                val fraction = selection.value
-                drawRect(lerp(rowBackground, selectedBackground, fraction))
-                if (fraction > 0f) {
-                    drawRect(accent, alpha = fraction,
-                        size = androidx.compose.ui.geometry.Size(3.dp.toPx(), size.height))
-                }
+    val author = remember(item.author) { formatAuthorName(item.author) }
+    val horizontal = if (compactPane) 16.dp else 20.dp
+    val largeText = LocalDensity.current.fontScale >= 1.25f
+    val time = formatRelative(item.lastPostDate)
+    // Only the selected and departing selections need an animation, never the whole feed.
+    var fading by remember(item.tid) { mutableStateOf(false) }
+    val highlight = if (selected || fading) {
+        val selection = remember(item.tid) { Animatable(0f) }
+        val selectedBackground = MaterialTheme.colorScheme.primaryContainer
+        val accent = MaterialTheme.colorScheme.primary
+        LaunchedEffect(selected) {
+            fading = true
+            selection.animateTo(if (selected) 1f else 0f, tween(NgaMotion.StateMillis))
+            if (!selected) fading = false
+        }
+        Modifier.drawBehind {
+            val fraction = selection.value
+            drawRect(lerp(rowBackground, selectedBackground, fraction))
+            if (fraction > 0f) {
+                drawRect(accent, alpha = fraction,
+                    size = androidx.compose.ui.geometry.Size(3.dp.toPx(), size.height))
             }
+        }
+    } else if (compactPane) Modifier.background(rowBackground) else Modifier
+    Column(
+        Modifier.fillMaxWidth().then(highlight)
             .semantics { this.selected = selected }
             .clickable(onClick = onClick)
             .heightIn(min = NgaDimensions.minimumTouch)
             .padding(horizontal = horizontal, vertical = if (compactPane) 13.dp else 15.dp)
     ) {
-        Row(verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        Row(verticalAlignment = Alignment.Top, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             if (item.recommend > 0) {
-                Text("推荐", fontSize = 10.sp, lineHeight = 14.sp,
+                Text("推荐", fontSize = 11.sp, lineHeight = 16.sp,
                     fontWeight = FontWeight.SemiBold,
-                    color = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.background(MaterialTheme.colorScheme.primaryContainer,
-                        RoundedCornerShape(5.dp)).padding(horizontal = 6.dp, vertical = 2.dp))
+                    color = MaterialTheme.colorScheme.onPrimaryContainer,
+                    modifier = Modifier.padding(top = 1.dp)
+                        .background(MaterialTheme.colorScheme.primaryContainer, RoundedCornerShape(5.dp))
+                        .padding(horizontal = 6.dp, vertical = 2.dp))
             }
-            Text(formatRelative(item.lastPostDate), fontSize = 11.sp, lineHeight = 15.sp,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(item.subject.ifBlank { "（无标题）" },
+                fontSize = if (compactPane) 14.sp else if (comfortable) 17.sp else 16.sp,
+                lineHeight = if (compactPane) 21.sp else if (comfortable) 26.sp else 24.sp,
+                fontWeight = if (isVisited) FontWeight.Normal else FontWeight.Medium,
+                color = when {
+                    selected -> MaterialTheme.colorScheme.onPrimaryContainer
+                    isVisited -> MaterialTheme.colorScheme.onSurfaceVariant
+                    else -> MaterialTheme.colorScheme.onSurface
+                },
+                maxLines = if (largeText) 3 else 2, overflow = TextOverflow.Ellipsis)
         }
-        Text(item.subject.ifBlank { "（无标题）" },
-            fontSize = if (compactPane) 13.sp else if (comfortable) 16.sp else 14.sp,
-            lineHeight = if (compactPane) 19.sp else if (comfortable) 24.sp else 21.sp,
-            fontWeight = if (isVisited) FontWeight.Normal else FontWeight.Medium,
-            color = when {
-                selected -> MaterialTheme.colorScheme.onPrimaryContainer
-                isVisited -> MaterialTheme.colorScheme.onSurfaceVariant
-                else -> MaterialTheme.colorScheme.onSurface
-            },
-            maxLines = 2, overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.padding(top = 6.dp))
-        Row(Modifier.padding(top = 10.dp), verticalAlignment = Alignment.CenterVertically,
+        val muted = if (selected) MaterialTheme.colorScheme.onPrimaryContainer
+            else MaterialTheme.colorScheme.onSurfaceVariant
+        Row(Modifier.fillMaxWidth().padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            Box(Modifier.size(if (compactPane) 20.dp else 24.dp)
-                    .background(MaterialTheme.colorScheme.primaryContainer,
-                        RoundedCornerShape(if (compactPane) 7.dp else 8.dp)),
-                contentAlignment = Alignment.Center) {
-                Text(author.take(1).ifBlank { "?" },
-                    fontSize = if (compactPane) 10.sp else 11.sp,
-                    lineHeight = 14.sp, fontWeight = FontWeight.SemiBold,
-                    color = MaterialTheme.colorScheme.primary)
+            // This monogram duplicates the adjacent author. Leave room for the name at large scales.
+            if (!largeText) {
+                Box(Modifier.size(if (compactPane) 20.dp else 22.dp)
+                    .clearAndSetSemantics { }
+                    .background(MaterialTheme.colorScheme.primaryContainer, RoundedCornerShape(7.dp)),
+                    contentAlignment = Alignment.Center) {
+                    Text(author.take(Character.charCount(author.codePointAt(0))),
+                        fontSize = 11.sp, lineHeight = 14.sp, fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.primary)
+                }
             }
-            Text(author, fontSize = 11.sp, lineHeight = 16.sp,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1, overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f))
-            Icon(
-                Icons.Outlined.ChatBubbleOutline,
-                contentDescription = null,
-                modifier = Modifier.size(14.dp),
-                tint = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-            Text(
-                item.replies.toString(),
-                fontSize = 11.sp, lineHeight = 16.sp,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(start = 2.dp)
-            )
+            Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(author, fontSize = 12.sp, lineHeight = 18.sp, color = muted,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false))
+                if (!largeText && time.isNotEmpty()) {
+                    Text("·", color = muted, fontSize = 12.sp, modifier = Modifier.clearAndSetSemantics { })
+                    Text(time, fontSize = 12.sp, lineHeight = 18.sp, color = muted, maxLines = 1)
+                }
+            }
+            Row(Modifier.clearAndSetSemantics { contentDescription = "回复 ${item.replies} 条" },
+                horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
+                Icon(Icons.Outlined.ChatBubbleOutline, contentDescription = null,
+                    modifier = Modifier.size(16.dp), tint = muted)
+                Text(item.replies.toString(), fontSize = 12.sp, lineHeight = 18.sp, color = muted)
+            }
+        }
+        if (largeText && time.isNotEmpty()) {
+            Text(time, fontSize = 12.sp, lineHeight = 18.sp, color = muted,
+                modifier = Modifier.padding(top = 4.dp))
         }
     }
 }

@@ -36,7 +36,6 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.DisposableEffect
-import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -75,23 +74,18 @@ fun NewTopicScreen(
     var restored by rememberSaveable { mutableStateOf(false) }
     var submitError by rememberSaveable { mutableStateOf<String?>(null) }
 
-    LaunchedEffect(draft, draftLoaded) {
+    LaunchedEffect(viewModel, draftLoaded) {
         if (!restored && draftLoaded) {
             subject = draft?.subject.orEmpty()
             content = draft?.content.orEmpty()
             restored = true
+        } else if (restored && draftLoaded && !publishSucceeded) {
+            // A saved editor can contain keystrokes newer than the persisted draft.
+            viewModel.saveDraft(subject, content, immediate = true)
         }
     }
-    val latestSubject by rememberUpdatedState(subject)
-    val latestContent by rememberUpdatedState(content)
-    val latestRestored by rememberUpdatedState(restored)
-    val latestSucceeded by rememberUpdatedState(publishSucceeded)
-    DisposableEffect(Unit) {
-        onDispose {
-            if (latestRestored && !latestSucceeded) {
-                viewModel.saveDraft(latestSubject, latestContent, immediate = true)
-            }
-        }
+    DisposableEffect(viewModel) {
+        onDispose { viewModel.flushDraft() }
     }
     LaunchedEffect(result, publishSucceeded) {
         result?.let {
@@ -213,6 +207,7 @@ fun NewTopicScreen(
             ) {
                 TextButton(
                     onClick = {
+                        viewModel.flushDraft()
                         nav.navigate(Routes.webNewTopicRoute(ngaDomain, viewModel.fid, viewModel.stid))
                     },
                     enabled = !publishing,
@@ -230,7 +225,7 @@ fun NewTopicScreen(
                 ) {
                     if (publishing) CircularProgressIndicator(
                         Modifier.size(18.dp),
-                        color = MaterialTheme.colorScheme.onSurface,
+                        color = MaterialTheme.colorScheme.onPrimary,
                         strokeWidth = 2.dp
                     ) else Text("发布")
                 }

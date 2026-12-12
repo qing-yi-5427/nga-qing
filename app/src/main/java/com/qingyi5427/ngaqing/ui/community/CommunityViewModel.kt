@@ -18,7 +18,11 @@ import javax.inject.Inject
 
 sealed interface CommunityState {
     data object Loading : CommunityState
-    data class Content(val items: List<CommunityItem>) : CommunityState
+    data class Content(
+        val items: List<CommunityItem>,
+        val refreshing: Boolean = false,
+        val refreshFailed: Boolean = false
+    ) : CommunityState
     data class Error(val message: String) : CommunityState
 }
 
@@ -51,6 +55,7 @@ class CommunityViewModel @Inject constructor(
         emptyList()
     )
     private var requestJob: Job? = null
+    private val readDuringRefresh = mutableSetOf<String>()
     private var generation = 0L
     private var session: RequestPreferences? = null
 
@@ -60,18 +65,23 @@ class CommunityViewModel @Inject constructor(
     }
 
     fun select(tab: CommunityTab) {
+        if (_tab.value == tab) return
+        closeMessage()
         requestJob?.cancel()
+        requestJob = null
         generation++
+        _state.value = CommunityState.Loading
         _tab.value = tab
         if (tab != CommunityTab.WATCHING) refresh()
     }
 
     fun refresh() {
-        if (_tab.value == CommunityTab.WATCHING) return
-        requestJob?.cancel()
+        if (_tab.value == CommunityTab.WATCHING || requestJob?.isActive == true) return
         val request = ++generation
         val selectedTab = _tab.value
-        _state.value = CommunityState.Loading
+        readDuringRefresh.clear()
+        val previous = (_state.value as? CommunityState.Content)?.takeIf { it.items.isNotEmpty() }
+        _state.value = previous?.copy(refreshing = true, refreshFailed = false) ?: CommunityState.Loading
         requestJob = viewModelScope.launch {
             val result = if (selectedTab == CommunityTab.NOTIFICATIONS) {
                 repo.notifications()
@@ -80,8 +90,16 @@ class CommunityViewModel @Inject constructor(
             }
             if (request != generation) return@launch
             _state.value = result.fold(
-                onSuccess = { CommunityState.Content(it) },
-                onFailure = { CommunityState.Error(it.message ?: "加载失败") }
+                onSuccess = { items ->
+                    // The read action can complete after the repository took its snapshot.
+                    CommunityState.Content(if (readDuringRefresh.isEmpty()) items else items.map {
+                        if (it.id in readDuringRefresh) it.copy(unread = false) else it
+                    })
+                },
+                onFailure = {
+                    (_state.value as? CommunityState.Content)?.copy(refreshing = false, refreshFailed = true)
+                        ?: CommunityState.Error(it.message ?: "加载失败")
+                }
             )
         }
     }
@@ -90,7 +108,8 @@ class CommunityViewModel @Inject constructor(
         val owner = session ?: return
         val content = _state.value as? CommunityState.Content ?: return
         if (_tab.value != CommunityTab.NOTIFICATIONS || !item.unread) return
-        _state.value = CommunityState.Content(content.items.map { if (it.id == item.id) it.copy(unread = false) else it })
+        if (content.refreshing) readDuringRefresh.add(item.id)
+        _state.value = content.copy(items = content.items.map { if (it.id == item.id) it.copy(unread = false) else it })
         viewModelScope.launch { repo.markNotificationRead(item.id, owner) }
     }
 
@@ -106,9 +125,12 @@ class CommunityViewModel @Inject constructor(
     fun loadMessagePage() {
         val current = _detail.value ?: return
         if (current.loading || !current.hasMore) return
-        _detail.value = current.copy(loading = true, error = null)
+        val pending = current.copy(loading = true, error = null)
+        _detail.value = pending
         detailJob = viewModelScope.launch {
-            _detail.value = repo.privateMessage(current.id, current.nextPage).fold(
+            val result = repo.privateMessage(current.id, current.nextPage)
+            if (_detail.value !== pending) return@launch
+            _detail.value = result.fold(
                 onSuccess = { page ->
                     val merged = (current.items + page.items).distinctBy { it.id }.sortedBy { it.createdAt }
                     current.copy(items = merged, nextPage = current.nextPage + 1,

@@ -1,4 +1,4 @@
-package com.qingyi5427.ngaqing.ui.post
+package com.qingyi5427.ngaqing.ui.compose
 
 import com.qingyi5427.ngaqing.data.repository.NgaRepository
 import java.util.concurrent.ConcurrentHashMap
@@ -14,8 +14,8 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
-/** Deferred writes can outlive the reader and must finish in order for the same destination. */
-internal object ReplyDraftWrites {
+/** A new editor for the same account and destination must see the previous editor's final write. */
+internal object DraftWrites {
     data class Destination(val repo: NgaRepository, val owner: String, val key: String)
 
     private val pending = ConcurrentHashMap<Destination, Job>()

@@ -116,7 +116,7 @@ class HeaderScrollRenderTest {
         compose.onNodeWithContentDescription("返回版块目录").performClick()
         check(progress.value == 0f) { "Tapping the fixed title should restore the tools" }
         check(abs((initialHeader.top - compose.onNodeWithTag("thread-header").getUnclippedBoundsInRoot().top).value) <= 1f)
-        compose.onNodeWithText("最新").assertIsDisplayed()
+        compose.onNodeWithText("新回复").assertIsDisplayed()
         compose.onNodeWithTag("root-tab-${Routes.BOARDS}").performClick()
         compose.onNodeWithText("版块根页").assertIsDisplayed()
     }
@@ -152,7 +152,8 @@ class HeaderScrollRenderTest {
     private fun threadViewModel(progress: MutableStateFlow<Float>): ThreadListViewModel =
         mockk<ThreadListViewModel>(relaxed = true).also { vm ->
             every { vm.uiState } returns MutableStateFlow<ThreadUiState>(ThreadUiState.Success(
-                threads = (1..12).map { n ->
+                // Exercise header motion with enough rows to fill the expanded viewport.
+                threads = (1..30).map { n ->
                     ThreadItem("$n", "主题 $n：地图路线", "北岸行舟", "42", 1_790_540_000L, replies = n * 2)
                 }, subBoards = emptyList(), page = 1, totalPages = 1, recommendedOnly = false
             ))

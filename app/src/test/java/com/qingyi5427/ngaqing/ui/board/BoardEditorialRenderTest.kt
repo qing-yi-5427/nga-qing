@@ -10,6 +10,10 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertHeightIsAtLeast
+import androidx.compose.ui.test.assertWidthIsAtLeast
+import androidx.compose.ui.test.assertIsSelected
+import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
@@ -52,7 +56,13 @@ class BoardEditorialRenderTest {
         compose.onNodeWithTag("board-directory-search").assertIsDisplayed()
         compose.onNodeWithTag("root-bottom-dock").assertIsDisplayed()
         compose.onAllNodesWithText("演示版块").onFirst().assertIsDisplayed()
+        compose.onNodeWithText("长按拖动以调整顺序").assertDoesNotExist()
         screenshot("v8-board-root-phoneP.png")
+        compose.onNodeWithContentDescription("收起社区分类")
+            .assertHeightIsAtLeast(48.dp).assertWidthIsAtLeast(320.dp).performClick()
+        compose.onNodeWithText("另一个讨论版块").assertDoesNotExist()
+        compose.onNodeWithText("社区分类").performClick()
+        compose.onNodeWithText("另一个讨论版块").assertIsDisplayed()
     }
 
     @Test
@@ -62,8 +72,23 @@ class BoardEditorialRenderTest {
         compose.onNodeWithTag("board-directory-root-header").assertIsDisplayed()
         compose.onNodeWithTag("root-bottom-dock").assertDoesNotExist()
         compose.onNodeWithText("目录概览").assertIsDisplayed()
+        compose.onNodeWithContentDescription("跳转到收藏版块").assertIsSelected()
         compose.onNodeWithText("发现").assertIsDisplayed()
         screenshot("v8-board-root-innerL.png")
+    }
+
+    @Test
+    @Config(qualifiers = "w320dp-h480dp")
+    fun shortRootDirectoryLeavesSpaceForResultsAtDoubleFontSize() {
+        render(widthDp = 320f, heightDp = 480f, fontScale = 2f, embedded = false)
+        val search = compose.onNodeWithTag("board-directory-search")
+            .assertIsDisplayed().assertHeightIsAtLeast(48.dp).getUnclippedBoundsInRoot()
+        check(search.left >= 16.dp && search.right <= 304.dp)
+        val first = compose.onAllNodesWithText("演示版块").onFirst()
+            .assertIsDisplayed().getUnclippedBoundsInRoot()
+        val dock = compose.onNodeWithTag("root-bottom-dock").getUnclippedBoundsInRoot()
+        check(first.top >= search.bottom && first.bottom <= dock.top)
+        screenshot("board-short-2x.png")
     }
 
     @Test

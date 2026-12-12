@@ -21,21 +21,20 @@ import javax.inject.Inject
 @HiltViewModel
 class RootViewModel @Inject constructor(
     private val prefs: UserPreferences,
-    private val repo: NgaRepository
+    private val repository: dagger.Lazy<NgaRepository>
 ) : ViewModel() {
-    val themeMode = prefs.themeMode.stateIn(viewModelScope, SharingStarted.Eagerly, "system")
-    val isLoggedIn = prefs.isLoggedIn.stateIn(viewModelScope, SharingStarted.Eagerly, false)
-    val authState = prefs.isLoggedIn
-        .map { loggedIn -> loggedIn as Boolean? }
-        .stateIn(viewModelScope, SharingStarted.Eagerly, null)
-    val authSession = prefs.session
-        .map { it as RequestPreferences? }
-        .stateIn(viewModelScope, SharingStarted.Eagerly, null)
-    val userName = prefs.uname.stateIn(viewModelScope, SharingStarted.Eagerly, "")
-    val userId = prefs.uid.stateIn(viewModelScope, SharingStarted.Eagerly, "")
+    internal constructor(prefs: UserPreferences, repo: NgaRepository) : this(prefs, dagger.Lazy { repo })
+    private val repo get() = repository.get()
+    internal val home by lazy { prefs.home.stateIn(viewModelScope, SharingStarted.Eagerly, null) }
+    val authSession by lazy {
+        prefs.session.map { it as RequestPreferences? }
+            .stateIn(viewModelScope, SharingStarted.Eagerly, null)
+    }
+    internal fun hasDrafts(uid: String) = repo.hasDrafts(uid)
     internal fun drafts(uid: String) = repo.drafts(uid)
-    val accountDisplay = prefs.accountDisplay
-        .stateIn(viewModelScope, SharingStarted.Eagerly, AccountDisplay())
+    val accountDisplay by lazy {
+        prefs.accountDisplay.stateIn(viewModelScope, SharingStarted.Eagerly, AccountDisplay())
+    }
     private val _profileLoad = MutableStateFlow(ProfileLoadState())
     val profileLoad = _profileLoad.asStateFlow()
     private var profileJob: Job? = null
@@ -90,12 +89,12 @@ class RootViewModel @Inject constructor(
         }
         return profileJob!!
     }
-    val blacklistUsers = prefs.blacklistUsers.stateIn(viewModelScope, SharingStarted.Eagerly, emptySet())
-    val blacklistKeywords = prefs.blacklistKeywords.stateIn(viewModelScope, SharingStarted.Eagerly, emptySet())
-    val readingTextScale = prefs.readingTextScale.stateIn(viewModelScope, SharingStarted.Eagerly, 1f)
-    val readingLineSpacing = prefs.readingLineSpacing.stateIn(viewModelScope, SharingStarted.Eagerly, 1f)
-    val showSignatures = prefs.showSignatures.stateIn(viewModelScope, SharingStarted.Eagerly, true)
-    val readingDockMode = prefs.readingDockMode.stateIn(viewModelScope, SharingStarted.Eagerly, ReadingDockMode.AUTO)
+    val blacklistUsers by lazy { prefs.blacklistUsers.stateIn(viewModelScope, SharingStarted.Eagerly, emptySet()) }
+    val blacklistKeywords by lazy { prefs.blacklistKeywords.stateIn(viewModelScope, SharingStarted.Eagerly, emptySet()) }
+    val readingTextScale by lazy { prefs.readingTextScale.stateIn(viewModelScope, SharingStarted.Eagerly, 1f) }
+    val readingDockMode by lazy {
+        prefs.readingDockMode.stateIn(viewModelScope, SharingStarted.Eagerly, ReadingDockMode.AUTO)
+    }
 }
 
 data class ProfileLoadState(

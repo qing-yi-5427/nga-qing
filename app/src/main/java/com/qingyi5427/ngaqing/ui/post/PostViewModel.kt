@@ -18,6 +18,7 @@ import com.qingyi5427.ngaqing.data.remote.LoginHelper
 import com.qingyi5427.ngaqing.data.repository.NgaRepository
 import com.qingyi5427.ngaqing.data.repository.ServerFavoriteSelection
 import com.qingyi5427.ngaqing.ui.compose.DraftFeedback
+import com.qingyi5427.ngaqing.ui.compose.DraftWrites
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -27,11 +28,14 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.TimeoutCancellationException
 import android.util.Log
 import kotlinx.coroutines.withContext
 import javax.inject.Inject
@@ -82,6 +86,12 @@ internal fun restoreReadingPosition(
 
 internal fun pageForFloor(floor: Int, pageSize: Int): Int =
     floor.coerceAtLeast(0) / pageSize.coerceAtLeast(1) + 1
+
+/** Let LazyColumn keep the visible row, its paragraph and its exact offset on a refresh. */
+internal fun refreshKeepsAnchor(previous: List<Post>, fresh: List<Post>, floor: Int): Boolean {
+    val anchor = previous.firstOrNull { it.lou == floor } ?: return false
+    return fresh.any { it.renderKey() == anchor.renderKey() }
+}
 
 private fun firstFloorOfPage(page: Int, pageSize: Int): Int = (page - 1) * pageSize
 private fun readerPageCount(rows: Int, pageSize: Int): Int = pageForFloor(rows - 1, pageSize)
@@ -140,6 +150,7 @@ class PostViewModel @Inject constructor(
 
     private val _loadError = MutableStateFlow<String?>(null)
     val loadError: StateFlow<String?> = _loadError.asStateFlow()
+    private var retryTail = false
     private val _refreshError = MutableStateFlow<String?>(null)
     val refreshError: StateFlow<String?> = _refreshError.asStateFlow()
 
@@ -248,6 +259,7 @@ class PostViewModel @Inject constructor(
         _isLoadingMore.value = false
         _loadError.value = null
         _refreshError.value = null
+        retryTail = false
         _isRefreshing.value = !showLoading
         if (showLoading) _uiState.value = PostUiState.Loading
         val authorId = _opAuthorId.value.takeIf { _onlyAuthor.value && it.isNotBlank() }
@@ -275,12 +287,18 @@ class PostViewModel @Inject constructor(
                 }
             }
             if (request != pageGeneration) return@launch
+            if (!showLoading && !cacheOnly && result.fromCache && _uiState.value is PostUiState.Success) {
+                // A network fallback can be older than the visible page, or omit appended pages.
+                _refreshError.value = "刷新失败，已保留当前内容"
+                _isRefreshing.value = false
+                return@launch
+            }
             requestedPage = loadedPage
             val error = result.error
             if (error != null) {
                 if (showLoading || _uiState.value !is PostUiState.Success) {
                     _uiState.value = PostUiState.Error(result.raw, error)
-                } else _refreshError.value = error
+                } else _refreshError.value = "刷新失败，已保留当前内容"
                 _isRefreshing.value = false
                 return@launch
             }
@@ -293,8 +311,8 @@ class PostViewModel @Inject constructor(
             _totalRows.value = result.totalRows
             applyPageSize(result.pageSize)
             _totalPages.value = readerPageCount(result.totalRows, readerPageSize)
-            val renderData = prepareRenderData(result.posts, result.users)
-            if (request != pageGeneration) return@launch
+            // Parsing and Room are independent, but both must finish before publishing Success.
+            val rendering = async(Dispatchers.Default) { prepareRenderData(result.posts, result.users) }
             // The reader may confirm a floor as soon as Success becomes visible.
             // Ensure its account-scoped history row exists before that can happen.
             try {
@@ -306,6 +324,7 @@ class PostViewModel @Inject constructor(
             } catch (e: Exception) {
                 Log.w("NgaHistory", "阅读记录更新失败", e)
             }
+            val renderData = rendering.await()
             if (request != pageGeneration) return@launch
             if (targetPid != null) {
                 val floor = result.posts.firstOrNull { it.pid == targetPid }?.lou
@@ -314,7 +333,12 @@ class PostViewModel @Inject constructor(
             } else if (startAtFirstFloor) {
                 _targetFloor.value = result.posts.firstOrNull()?.lou
             } else if (anchor != null) {
-                _targetFloor.value = anchor
+                val old = _uiState.value as? PostUiState.Success
+                val latest = savedStateHandle.get<Int>("readingFloor") ?: anchor
+                // A manual refresh can finish while the user is still reading a long floor.
+                // Explicit page/floor jumps still target the requested row with zero offset.
+                _targetFloor.value = if (!showLoading && old != null &&
+                    refreshKeepsAnchor(old.posts, result.posts, latest)) null else anchor
             }
             _page.value = loadedPage
             savedStateHandle["readingPage"] = loadedPage
@@ -335,6 +359,7 @@ class PostViewModel @Inject constructor(
     fun retryPage() = load(requestedPage)
 
     fun refresh() {
+        if (_isRefreshing.value) return
         when (_uiState.value) {
             PostUiState.Loading -> return
             is PostUiState.Error -> retryPage()
@@ -350,18 +375,31 @@ class PostViewModel @Inject constructor(
     fun webReadPath(): String = notificationPid?.let { "read.php?pid=${android.net.Uri.encode(it)}&to=1" }
         ?: "read.php?tid=${android.net.Uri.encode(tid)}&page=$requestedPage"
 
-    fun prepareWebCookies() {
+    suspend fun prepareWebCookies() {
         _webCookiesReady.value = false
-        viewModelScope.launch {
-            runCatching { loginHelper.syncAuthCookies() }
-            _webCookiesReady.value = true
+        try {
+            val owner = session ?: repo.captureSession()
+            if (!repo.isSessionCurrent(owner)) return
+            loginHelper.syncAuthCookies()
+            _webCookiesReady.value = repo.isSessionCurrent(owner)
+        } catch (_: TimeoutCancellationException) {
+            // The transaction runner can time out while waiting for the system WebView.
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            // Keep the WebView unmounted. The user can retry without reloading native posts.
         }
     }
 
     /** 追加式加载下一页（无限滚动 / 手动翻下一页都走这里）。 */
-    fun loadMore() {
+    fun loadMore() = append(retry = false)
+
+    fun retryMore() = append(retry = true)
+
+    private fun append(retry: Boolean) {
         val cur = _uiState.value as? PostUiState.Success ?: return
         if (_isLoadingMore.value || _isRefreshing.value || _targetFloor.value != null) return
+        if (!retry && _loadError.value != null) return
         val next = cur.page + 1
         if (next > cur.totalPages) return
         _isLoadingMore.value = true
@@ -377,33 +415,28 @@ class PostViewModel @Inject constructor(
                 _isLoadingMore.value = false
                 return@launch
             }
+            val combined = withContext(Dispatchers.Default) {
+                val added = result.posts.filterNot { it.renderKey() in cur.renderData }.distinctBy { it.renderKey() }
+                val merged = cur.posts + added
+                val users = cur.users + result.users
+                val newRenderData = prepareRenderData(added, users, cur.renderData)
+                cur.copy(posts = merged, page = next, fromCache = cur.fromCache || result.fromCache,
+                    users = users, renderData = cur.renderData + newRenderData,
+                    cacheReason = result.cacheReason ?: cur.cacheReason)
+            }
+            if (request != pageGeneration) return@launch
             applyPageSize(result.pageSize)
             _totalPages.value = readerPageCount(result.totalRows, readerPageSize)
             _totalRows.value = result.totalRows
             _page.value = next
-            val merged = (cur.posts + result.posts).distinctBy { it.pid.ifBlank { "floor-${it.lou}" } }
-            val users = cur.users + result.users
-            val newRenderData = prepareRenderData(result.posts, users, merged)
-            if (request != pageGeneration) return@launch
-            _uiState.value = PostUiState.Success(
-                merged,
-                next,
-                _totalPages.value,
-                cur.fromCache || result.fromCache,
-                users,
-                cur.renderData + newRenderData,
-                result.cacheReason ?: cur.cacheReason,
-                readerPageSize
-            )
+            _uiState.value = combined.copy(totalPages = _totalPages.value, pageSize = readerPageSize)
             _isLoadingMore.value = false
         }
     }
 
-    fun retryMore() = loadMore()
-
     /** 发表回复；有目标楼层时使用 NGA 标准 reply/quote 参数。 */
     fun reply(content: String) {
-        if (_replying.value || _draftFeedback.value == DraftFeedback.Loading ||
+        if (_replying.value || _replySucceeded.value || _draftFeedback.value == DraftFeedback.Loading ||
             _draftFeedback.value == DraftFeedback.RestoreFailed) return
         val state = _uiState.value
         replyUnavailableReason(state, cacheOnly)?.let { reason ->
@@ -439,7 +472,7 @@ class PostViewModel @Inject constructor(
             val success = r.getOrNull()
             if (success != null) {
                 draftVersion++
-                ReplyDraftWrites.enqueue(ReplyDraftWrites.Destination(repo, owner.uid, key), immediate = true) {
+                DraftWrites.enqueue(DraftWrites.Destination(repo, owner.uid, key), immediate = true) {
                     try {
                         repo.deleteDraft(key, owner)
                     } catch (e: CancellationException) {
@@ -457,15 +490,7 @@ class PostViewModel @Inject constructor(
                 _replySucceeded.value = true
                 _replyResult.value = success
                 _replying.value = false
-                viewModelScope.launch {
-                    try {
-                        refreshTailAfterReply()
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (e: Exception) {
-                        Log.w("NgaPosts", "回复后刷新失败", e)
-                    }
-                }
+                if (_onlyAuthor.value) refresh() else refreshTailAfterReply()
             } else {
                 if (r.exceptionOrNull() is CancellationException) throw r.exceptionOrNull() as CancellationException
                 _replyResult.value = r.exceptionOrNull()?.message ?: "回复失败"
@@ -474,39 +499,61 @@ class PostViewModel @Inject constructor(
         }
     }
 
-    /** 回复成功后读取最后一页，避免 loadMore 在“已是最后一页”时直接无操作。 */
-    private suspend fun refreshTailAfterReply() {
+    fun retryRefresh() {
+        if (_isRefreshing.value) return
+        if (retryTail) refreshTailAfterReply() else refresh()
+    }
+
+    /** 回复成功后仅重试读取末页，不再次提交。 */
+    private fun refreshTailAfterReply() {
         pageJob?.cancel()
         val request = ++pageGeneration
         _isLoadingMore.value = false
-        _isRefreshing.value = false
-        var target = _totalPages.value.coerceAtLeast(1)
-        var result = repo.getPosts(tid, target)
-        if (request != pageGeneration) return
-        if (result.error != null) return
-        applyPageSize(result.pageSize)
-        val newestTotal = readerPageCount(result.totalRows, readerPageSize)
-        if (newestTotal > target) {
-            target = newestTotal
-            result = repo.getPosts(tid, target)
-            if (request != pageGeneration) return
-            if (result.error != null) return
-            applyPageSize(result.pageSize)
+        _loadError.value = null
+        _refreshError.value = null
+        retryTail = true
+        _isRefreshing.value = true
+        pageJob = viewModelScope.launch {
+            try {
+                var target = _totalPages.value.coerceAtLeast(1)
+                var result = repo.getPosts(tid, target)
+                if (request != pageGeneration) return@launch
+                if (result.error == null && !result.fromCache) {
+                    val newest = readerPageCount(result.totalRows, result.pageSize.takeIf { it > 0 } ?: readerPageSize)
+                    if (newest > target) {
+                        target = newest
+                        result = repo.getPosts(tid, target)
+                    }
+                }
+                if (request != pageGeneration) return@launch
+                if (result.error != null || result.fromCache || result.posts.isEmpty()) {
+                    _refreshError.value = "回复已发送，暂时无法更新末页"
+                    return@launch
+                }
+                val renderData = prepareRenderData(result.posts, result.users)
+                if (request != pageGeneration) return@launch
+                retryTail = false
+                applyPageSize(result.pageSize)
+                _page.value = target
+                requestedPage = target
+                savedStateHandle["readingPage"] = target
+                _totalRows.value = result.totalRows
+                _totalPages.value = readerPageCount(result.totalRows, readerPageSize)
+                if (result.subject.isNotBlank()) _subject.value = result.subject
+                _targetFloor.value = result.posts.last().lou
+                _uiState.value = PostUiState.Success(
+                    result.posts, target, _totalPages.value, users = result.users,
+                    renderData = renderData, pageSize = readerPageSize
+                )
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (request == pageGeneration) _refreshError.value = "回复已发送，暂时无法更新末页"
+                Log.w("NgaPosts", "回复后刷新失败", e)
+            } finally {
+                if (request == pageGeneration) _isRefreshing.value = false
+            }
         }
-        val renderData = prepareRenderData(result.posts, result.users)
-        if (request != pageGeneration) return
-        _page.value = target
-        _totalPages.value = newestTotal
-        _subject.value = result.posts.firstOrNull()?.subject ?: _subject.value
-        _uiState.value = PostUiState.Success(
-            result.posts,
-            target,
-            newestTotal,
-            result.fromCache,
-            result.users,
-            renderData,
-            pageSize = readerPageSize
-        )
     }
 
     fun consumeReplyResult() {
@@ -545,7 +592,7 @@ class PostViewModel @Inject constructor(
         draftLoadJob = viewModelScope.launch {
             try {
                 val owner = session ?: repo.captureSession().also { session = it }
-                ReplyDraftWrites.await(ReplyDraftWrites.Destination(repo, owner.uid, key))
+                DraftWrites.await(DraftWrites.Destination(repo, owner.uid, key))
                 val saved = repo.replyDraft(tid, key, owner)
                 if (version != draftVersion) return@launch
                 if (target != null && target.author.isBlank() && saved != null) {
@@ -588,7 +635,7 @@ class PostViewModel @Inject constructor(
         _draftFeedback.value = DraftFeedback.Saving
         savedStateHandle["replyDraftPending"] = content
         unsavedDrafts[key] = content
-        ReplyDraftWrites.enqueue(ReplyDraftWrites.Destination(repo, owner.uid, key), immediate) {
+        DraftWrites.enqueue(DraftWrites.Destination(repo, owner.uid, key), immediate) {
             try {
                 if (content.isBlank()) repo.deleteDraft(key, owner) else repo.saveDraft(item, owner)
                 withContext(Dispatchers.Main.immediate) {
@@ -842,29 +889,6 @@ class PostViewModel @Inject constructor(
     fun nextPage() = goToPage(_page.value + 1)
     fun prevPage() = goToPage(_page.value - 1)
 
-    private suspend fun prepareRenderData(
-        posts: List<Post>,
-        users: Map<String, String>,
-        replyContext: List<Post> = posts
-    ): Map<String, PostRenderData> = withContext(Dispatchers.Default) {
-        val replyTargets = replyContext
-            .filter { it.pid.isNotBlank() }
-            .associate { it.pid to PostReplyTarget(it.author, it.lou) }
-        posts.associate { post ->
-            post.renderKey() to PostRenderData(
-                body = PostContentParser.parse(post.content, users, replyTargets),
-                signature = if (post.signature.isBlank()) {
-                    emptyList()
-                } else {
-                    PostContentParser.parse(post.signature, users, replyTargets)
-                },
-                comments = post.comments.map {
-                    PostContentParser.parse(it.content, users, replyTargets)
-                }
-            )
-        }
-    }
-
     private companion object {
         // History writes must outlive an immediately popped reader. Each owner/thread
         // has one ordered chain, so an older floor cannot finish after a newer one.
@@ -913,3 +937,35 @@ class PostViewModel @Inject constructor(
 }
 
 internal fun Post.renderKey(): String = pid.ifBlank { "floor-$lou" }
+
+/** Page-local lookup handles forward references. Older PIDs already have a keyed render entry. */
+internal suspend fun prepareRenderData(
+    posts: List<Post>,
+    users: Map<String, String>,
+    previous: Map<String, PostRenderData> = emptyMap()
+): Map<String, PostRenderData> = withContext(Dispatchers.Default) {
+    val targets = buildMap {
+        for (post in posts) {
+            if (post.pid.isNotBlank()) put(post.pid, PostReplyTarget(post.author, post.lou))
+        }
+    }
+    val resolve: (String) -> PostReplyTarget? = { pid -> targets[pid] ?: previous[pid]?.replyTarget }
+    // Only share results within this page, which has one user map and one reply context.
+    val signatures = mutableMapOf<String, List<PostBlock>>()
+    fun visibleBlocks(text: String): List<PostBlock> {
+        val blocks = PostContentParser.parse(text, users, resolve)
+        if (blocks.none { it is PostBlock.Text && it.text.isBlank() }) return blocks
+        // RenderBlock never draws standalone whitespace. Skip its composition on every scroll.
+        return blocks.filterNot { it is PostBlock.Text && it.text.isBlank() }
+    }
+    posts.associateBy({ it.renderKey() }) { post ->
+        ensureActive()
+        PostRenderData(
+            body = visibleBlocks(post.content),
+            signature = if (post.signature.isBlank()) emptyList()
+                else signatures.getOrPut(post.signature) { visibleBlocks(post.signature) },
+            comments = post.comments.map { visibleBlocks(it.content) },
+            replyTarget = targets[post.pid]
+        )
+    }
+}

@@ -1,5 +1,14 @@
-# 首帧前需要优先布局到主 dex 的入口类。
+# 冷启动先恢复会话，再进入发现页。只优先排列首屏路径，避免把其他目的地拉进来。
 Lcom/qingyi5427/ngaqing/NgaApplication;
 Lcom/qingyi5427/ngaqing/MainActivity;
+Lcom/qingyi5427/ngaqing/data/local/UserPreferences;
+Lcom/qingyi5427/ngaqing/data/local/CredentialPreferences;
+Lcom/qingyi5427/ngaqing/ui/root/RootViewModel;
 Lcom/qingyi5427/ngaqing/ui/NgaNavHostKt;
-Lcom/qingyi5427/ngaqing/ui/board/BoardScreenKt;
+Lcom/qingyi5427/ngaqing/ui/theme/ThemeKt;
+Lcom/qingyi5427/ngaqing/ui/discover/DiscoverViewModel;
+Lcom/qingyi5427/ngaqing/ui/discover/DiscoverScreenKt;
+Lcom/qingyi5427/ngaqing/ui/discover/DiscoverState$Ready;
+Lcom/qingyi5427/ngaqing/ui/board/ForumArtworkKt;
+Lcom/qingyi5427/ngaqing/ui/chrome/BottomNavKt;
+Lcom/qingyi5427/ngaqing/ui/chrome/ScrollDockState;

@@ -18,7 +18,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
-import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.padding
@@ -76,6 +75,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -88,15 +88,16 @@ import com.qingyi5427.ngaqing.data.local.FavoriteEntity
 import com.qingyi5427.ngaqing.ui.Routes
 import com.qingyi5427.ngaqing.ui.adaptive.LocalV8LayoutPolicy
 import com.qingyi5427.ngaqing.ui.chrome.AppBottomBar
+import com.qingyi5427.ngaqing.ui.chrome.EditorialPageTitle
 import com.qingyi5427.ngaqing.ui.chrome.AppTopBar
 import com.qingyi5427.ngaqing.ui.chrome.EditorialRootTopBar
 import com.qingyi5427.ngaqing.ui.chrome.LocalRootNavigationRail
 import com.qingyi5427.ngaqing.ui.chrome.rememberScrollDockState
-import com.qingyi5427.ngaqing.ui.design.NgaBackdropScope
-import com.qingyi5427.ngaqing.ui.design.ngaBackdropSource
+import com.qingyi5427.ngaqing.ui.chrome.rootDockClearance
 import com.qingyi5427.ngaqing.ui.util.formatAuthorName
 import com.qingyi5427.ngaqing.ui.util.formatRelative
 import com.qingyi5427.ngaqing.ui.post.FavoriteFolderUiState
+import com.qingyi5427.ngaqing.ui.search.LocalFilterField
 
 @Composable
 fun FavoritesScreen(nav: NavHostController, viewModel: FavoritesViewModel = hiltViewModel()) {
@@ -115,9 +116,7 @@ fun FavoritesScreen(nav: NavHostController, viewModel: FavoritesViewModel = hilt
     val context = LocalContext.current
     val hasDock = !LocalRootNavigationRail.current && WindowInsets.ime.getBottom(LocalDensity.current) == 0
     val dockState = rememberScrollDockState()
-    val dockClearance = 96.dp + with(LocalDensity.current) {
-        WindowInsets.navigationBars.getBottom(this).toDp()
-    }
+    val dockClearance = rootDockClearance()
     var pendingMove by remember { mutableStateOf<FavoriteEntity?>(null) }
     var pendingCloudRemoval by remember { mutableStateOf<Triple<String, String, Boolean>?>(null) }
     var folderInput by remember { mutableStateOf("") }
@@ -128,12 +127,25 @@ fun FavoritesScreen(nav: NavHostController, viewModel: FavoritesViewModel = hilt
     }
     var selectedFolder by rememberSaveable { mutableStateOf<String?>(null) }
     var readFilter by rememberSaveable { mutableStateOf("全部") }
+    var selectedSort by rememberSaveable { mutableStateOf(FavoriteSort.NEWEST) }
     val gridState = rememberLazyGridState()
-    LaunchedEffect(query, selectedFolder) {
+    LaunchedEffect(viewModel) {
         viewModel.setQuery(query)
         viewModel.setFolder(selectedFolder)
+        viewModel.setSort(selectedSort)
+    }
+    fun changeQuery(text: String) {
+        query = text
+        viewModel.setQuery(text)
+        gridState.requestScrollToItem(0)
+    }
+    fun changeFolder(folder: String?) {
+        selectedFolder = folder
+        viewModel.setFolder(folder)
+        gridState.requestScrollToItem(0)
     }
     val visibleFavorites = remember(favorites, visitedTids, readFilter) {
+        if (readFilter == "全部") return@remember favorites
         favorites.filter { favorite -> when (readFilter) {
             "未读" -> favorite.tid !in visitedTids
             "已读" -> favorite.tid in visitedTids
@@ -172,7 +184,6 @@ fun FavoritesScreen(nav: NavHostController, viewModel: FavoritesViewModel = hilt
             dismissButton = { TextButton(onClick = viewModel::dismissActionError, modifier = Modifier.heightIn(min = 48.dp)) { Text("知道了") } }
         )
     }
-    NgaBackdropScope {
     Box(
         Modifier.fillMaxSize()
             .then(if (hasDock) Modifier.nestedScroll(dockState.nestedScrollConnection) else Modifier)
@@ -183,29 +194,37 @@ fun FavoritesScreen(nav: NavHostController, viewModel: FavoritesViewModel = hilt
     Column(Modifier.fillMaxSize()
         .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))) {
         val pagePadding = if (policy.availableWidthDp >= 840f) 34.dp
-            else if (policy.mediumComfortTypography) 30.dp else 26.dp
+            else if (policy.mediumComfortTypography) 30.dp else 20.dp
         EditorialRootTopBar(nav, Routes.FAVORITES, "阅读资料库",
             Modifier.padding(horizontal = pagePadding))
-        FavoritesTools(query, folders, selectedFolder, readFilter, favorites.size,
+        FavoritesTools(query, folders, selectedFolder, readFilter, selectedSort,
             comfortable = policy.mediumComfortTypography,
             compact = compactHeight,
             pagePadding = pagePadding,
             visibleCount = visibleFavorites.size,
             syncing = syncing,
-            onReadFilter = { readFilter = it },
-            onClearQuery = { query = ""; viewModel.setQuery("") },
-            onFolderSelect = { selectedFolder = it; viewModel.setFolder(it) },
+            onReadFilter = {
+                if (it != readFilter) gridState.requestScrollToItem(0)
+                readFilter = it
+            },
+            onClearQuery = { changeQuery("") },
+            onFolderSelect = ::changeFolder,
             onSearch = { searchOpen = true },
             onSync = viewModel::syncFromServer,
-            onSort = viewModel::setSort)
+            onSort = { selectedSort = it; viewModel.setSort(it); gridState.requestScrollToItem(0) })
         BoxWithConstraints(Modifier.weight(1f)) {
             val twoColumns = policy.favoriteColumns == 2 && maxWidth >= 620.dp
             if (visibleFavorites.isEmpty()) {
-                FavoritesEmpty(filtered = query.isNotBlank() || selectedFolder != null || readFilter != "全部")
+                FavoritesEmpty(filtered = query.isNotBlank() || selectedFolder != null || readFilter != "全部",
+                    bottomClearance = if (hasDock) dockClearance else 24.dp) {
+                    changeQuery("")
+                    changeFolder(null)
+                    readFilter = "全部"
+                }
             } else {
                 LazyVerticalGrid(
                     columns = GridCells.Fixed(if (twoColumns) 2 else 1),
-                    modifier = Modifier.fillMaxSize().ngaBackdropSource(),
+                    modifier = Modifier.fillMaxSize(),
                     state = gridState,
                     contentPadding = PaddingValues(start = pagePadding, end = pagePadding,
                         top = 8.dp, bottom = if (hasDock) dockClearance else 24.dp),
@@ -231,7 +250,6 @@ fun FavoritesScreen(nav: NavHostController, viewModel: FavoritesViewModel = hilt
         AppBottomBar(nav, Routes.FAVORITES, visible = dockState.visible)
     }
     }
-    }
 
     if (searchOpen) {
         AlertDialog(
@@ -239,18 +257,15 @@ fun FavoritesScreen(nav: NavHostController, viewModel: FavoritesViewModel = hilt
             shape = RoundedCornerShape(12.dp),
             title = { Text("搜索收藏") },
             text = {
-                OutlinedTextField(
+                LocalFilterField(
                     value = query,
-                    onValueChange = { query = it; viewModel.setQuery(it) },
-                    placeholder = { Text("输入标题或作者") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
+                    onValueChange = ::changeQuery,
+                    onDone = { searchOpen = false }
                 )
             },
             confirmButton = { TextButton(onClick = { searchOpen = false }) { Text("完成") } },
             dismissButton = { TextButton(onClick = {
-                query = ""
-                viewModel.setQuery("")
+                changeQuery("")
                 searchOpen = false
             }) { Text("清除") } }
         )
@@ -385,17 +400,19 @@ fun FavoritesScreen(nav: NavHostController, viewModel: FavoritesViewModel = hilt
 }
 
 @Composable
-private fun FavoritesEmpty(filtered: Boolean) {
-    Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 32.dp)) {
+private fun FavoritesEmpty(filtered: Boolean, bottomClearance: Dp, onReset: () -> Unit) {
+    Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState())
+        .padding(start = 20.dp, end = 20.dp, top = 18.dp, bottom = bottomClearance)) {
         Text(if (filtered) "没有匹配的收藏" else "还没有收藏",
             style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
         Text(
-            if (filtered) "调整搜索词或分组后再试。"
+            if (filtered) "可以清除关键词、分组和阅读状态筛选。"
             else "阅读帖子时点右上角收藏，稍后可以从这里继续。",
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.padding(top = 8.dp)
         )
+        if (filtered) TextButton(onClick = onReset) { Text("查看全部收藏") }
     }
 }
 
@@ -405,7 +422,7 @@ private fun FavoritesTools(
     folders: List<String>,
     selectedFolder: String?,
     readFilter: String,
-    count: Int,
+    selectedSort: FavoriteSort,
     comfortable: Boolean,
     compact: Boolean,
     pagePadding: Dp,
@@ -419,67 +436,58 @@ private fun FavoritesTools(
     onSort: (FavoriteSort) -> Unit
 ) {
     var menuOpen by remember { mutableStateOf(false) }
+    val shortWindow = LocalConfiguration.current.screenHeightDp < 400
     Column(Modifier.fillMaxWidth().padding(horizontal = pagePadding,
         vertical = if (compact) 2.dp else 10.dp)) {
-        if (!compact) {
-            Text("COLLECTION  ·  KEEP READING", fontSize = 11.sp, lineHeight = 15.sp,
-                fontWeight = FontWeight.Medium, color = MaterialTheme.colorScheme.outline)
-        }
-        Row(Modifier.fillMaxWidth().padding(top = if (compact) 3.dp else 9.dp),
-            verticalAlignment = Alignment.Bottom) {
-            Column(Modifier.weight(1f)) {
-                Row(verticalAlignment = Alignment.Bottom) {
-                    Text("收藏", fontSize = if (comfortable) 40.sp else if (compact) 28.sp else 35.sp,
-                        lineHeight = if (comfortable) 46.sp else if (compact) 34.sp else 40.sp,
-                        fontWeight = FontWeight.Medium)
-                    Text(".", fontSize = if (comfortable) 40.sp else if (compact) 28.sp else 35.sp,
-                        lineHeight = if (comfortable) 46.sp else if (compact) 34.sp else 40.sp,
-                        color = MaterialTheme.colorScheme.primary)
-                }
-                if (!compact) Text("值得留下的内容，随时接着读。",
-                    fontSize = if (comfortable) 14.sp else 13.sp,
-                    lineHeight = if (comfortable) 20.sp else 18.sp,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(top = 4.dp))
-            }
-            Column(horizontalAlignment = Alignment.End) {
-                Text("$count", fontSize = if (comfortable) 32.sp else 28.sp,
+        if (!shortWindow) Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            EditorialPageTitle("收藏", Modifier.weight(1f), compact)
+            Column(horizontalAlignment = Alignment.End, modifier = Modifier.weight(1f)) {
+                Text("$visibleCount", fontSize = if (comfortable) 32.sp else 28.sp,
                     lineHeight = if (comfortable) 37.sp else 33.sp,
-                    fontWeight = FontWeight.Medium)
+                    color = MaterialTheme.colorScheme.onBackground, fontWeight = FontWeight.Medium)
                 Text("篇收藏内容", fontSize = 11.sp, lineHeight = 15.sp,
-                    color = MaterialTheme.colorScheme.outline)
+                    color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
-        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant,
-            modifier = Modifier.padding(top = if (compact) 10.dp else 21.dp))
-        Row(Modifier.fillMaxWidth().padding(top = 9.dp, bottom = 10.dp),
+        if (!shortWindow) HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant,
+            modifier = Modifier.padding(top = 10.dp))
+        BoxWithConstraints(Modifier.fillMaxWidth()) {
+        // Keep the three filters and overflow reachable in narrow split windows.
+        val showSearch = maxWidth >= 276.dp
+        Row(Modifier.fillMaxWidth().padding(vertical = if (shortWindow) 3.dp else 9.dp),
             verticalAlignment = Alignment.CenterVertically) {
-            Surface(shape = RoundedCornerShape(11.dp),
-                color = MaterialTheme.colorScheme.surfaceVariant) {
+            Box(Modifier.weight(1f)) {
+            Surface(modifier = Modifier.widthIn(max = if (comfortable) 228.dp else 204.dp),
+                shape = RoundedCornerShape(11.dp), color = MaterialTheme.colorScheme.surfaceVariant) {
                 Row(Modifier.padding(3.dp), verticalAlignment = Alignment.CenterVertically) {
                     listOf("全部", "未读", "已读").forEach { filter ->
-                        val selected = readFilter == filter
+                        val isSelected = readFilter == filter
                         Surface(onClick = { onReadFilter(filter) },
                             shape = RoundedCornerShape(9.dp),
-                            color = if (selected) MaterialTheme.colorScheme.surface
+                            color = if (isSelected) MaterialTheme.colorScheme.surface
                                 else MaterialTheme.colorScheme.surfaceVariant,
-                            shadowElevation = if (selected) 2.dp else 0.dp,
-                            modifier = Modifier.heightIn(min = 43.dp)) {
-                            Box(Modifier.padding(horizontal = if (comfortable) 17.dp else 12.dp),
+                            shadowElevation = if (isSelected) 2.dp else 0.dp,
+                            modifier = Modifier.weight(1f).heightIn(min = 48.dp)
+                                .semantics { selected = isSelected }) {
+                            Box(Modifier.padding(horizontal = 3.dp),
                                 contentAlignment = Alignment.Center) {
                                 Text(filter, fontSize = if (comfortable) 13.sp else 12.sp,
                                     lineHeight = 16.sp,
-                                    color = if (selected) MaterialTheme.colorScheme.primary
+                                    color = if (isSelected) MaterialTheme.colorScheme.primary
                                         else MaterialTheme.colorScheme.onSurfaceVariant)
                             }
                         }
                     }
                 }
             }
-            Spacer(Modifier.weight(1f))
-            if (!compact && comfortable) Text("${visibleCount} 个结果",
-                fontSize = 12.sp, lineHeight = 16.sp,
-                color = MaterialTheme.colorScheme.outline)
+            }
+            if (showSearch) {
+                IconButton(onClick = onSearch) {
+                    Icon(Icons.Filled.Search, contentDescription = "搜索收藏",
+                        tint = if (query.isNotBlank()) MaterialTheme.colorScheme.primary
+                            else MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
             Box {
                 IconButton(onClick = { menuOpen = true }, modifier = Modifier.heightIn(min = 48.dp)) {
                     Icon(Icons.Filled.MoreVert, contentDescription = "搜索、排序与同步收藏",
@@ -501,7 +509,9 @@ private fun FavoritesTools(
                     HorizontalDivider()
                     listOf(FavoriteSort.NEWEST to "按最近收藏", FavoriteSort.TITLE to "按标题",
                         FavoriteSort.AUTHOR to "按作者").forEach { (sort, label) ->
-                        DropdownMenuItem(text = { Text(label) }, onClick = {
+                        DropdownMenuItem(text = { Text(label, color = if (selectedSort == sort)
+                            MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface) },
+                            modifier = Modifier.semantics { selected = selectedSort == sort }, onClick = {
                             menuOpen = false; onSort(sort)
                         })
                     }
@@ -519,7 +529,8 @@ private fun FavoritesTools(
                 }
             }
         }
-        if (!compact && (query.isNotBlank() || selectedFolder != null)) {
+        }
+        if (query.isNotBlank() || selectedFolder != null) {
             TextButton(onClick = {
                 onClearQuery(); onFolderSelect(null)
             }, modifier = Modifier.heightIn(min = 48.dp)) {
@@ -597,6 +608,18 @@ private fun FavoriteCard(
         modifier = Modifier.fillMaxWidth().heightIn(min = if (comfortable) 137.dp else 126.dp)
     ) {
         Column(Modifier.padding(start = 17.dp, end = 9.dp, top = 13.dp, bottom = 8.dp)) {
+            val titleFirst = LocalConfiguration.current.screenHeightDp < 400
+            @Composable fun Title() {
+                // The grid measures a row with unbounded height. Weight can leave a
+                // large-font title with no height after the metadata has been measured.
+                Text(item.title.ifBlank { "（无标题）" },
+                    fontSize = if (comfortable) 17.sp else 15.sp,
+                    lineHeight = if (comfortable) 25.sp else 22.sp,
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 2, overflow = TextOverflow.Ellipsis,
+                    modifier = if (titleFirst) Modifier.padding(bottom = 8.dp) else Modifier.padding(top = 10.dp))
+            }
+            if (titleFirst) Title()
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Text("本地 · ${item.folder.ifBlank { "默认分组" }}",
                     color = MaterialTheme.colorScheme.primary,
@@ -616,12 +639,7 @@ private fun FavoriteCard(
                 }
                 Spacer(Modifier.width(7.dp))
             }
-            Text(item.title.ifBlank { "（无标题）" },
-                fontSize = if (comfortable) 17.sp else 15.sp,
-                lineHeight = if (comfortable) 25.sp else 22.sp,
-                fontWeight = FontWeight.Medium,
-                maxLines = 2, overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f).padding(top = 10.dp))
+            if (!titleFirst) Title()
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 val byline = listOfNotNull(
                     item.author.takeIf { it.isNotBlank() }?.let(::formatAuthorName),

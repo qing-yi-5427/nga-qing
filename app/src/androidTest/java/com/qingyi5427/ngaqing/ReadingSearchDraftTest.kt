@@ -14,10 +14,12 @@ import coil.size.Size
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import androidx.lifecycle.SavedStateHandle
 import androidx.room.Room
+import androidx.room.withTransaction
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.qingyi5427.ngaqing.data.local.AppDatabase
 import com.qingyi5427.ngaqing.data.local.DraftEntity
+import com.qingyi5427.ngaqing.data.local.HistoryEntity
 import com.qingyi5427.ngaqing.data.local.ResponseCacheEntity
 import com.qingyi5427.ngaqing.data.local.UserPreferences
 import com.qingyi5427.ngaqing.data.model.Board
@@ -43,6 +45,7 @@ import com.qingyi5427.ngaqing.ui.search.SearchUiState
 import com.qingyi5427.ngaqing.ui.search.SearchViewModel
 import com.qingyi5427.ngaqing.ui.search.matchBoards
 import com.qingyi5427.ngaqing.ui.thread.ThreadListViewModel
+import com.qingyi5427.ngaqing.ui.thread.ThreadSort
 import com.qingyi5427.ngaqing.ui.thread.ThreadUiState
 import java.io.File
 import java.io.ByteArrayOutputStream
@@ -74,6 +77,7 @@ import okhttp3.ResponseBody.Companion.toResponseBody
 import okhttp3.TlsVersion
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -82,6 +86,150 @@ import retrofit2.Retrofit
 /** Synthetic responses and isolated local stores. No network or existing user data. */
 @RunWith(AndroidJUnit4::class)
 class ReadingSearchDraftTest {
+    @Test
+    fun historyProjectionsMatchFullHistoryForLargeAccounts() = runBlocking {
+        withFixture({ error("History must be local") }) { _, _, database ->
+            val dao = database.historyDao()
+            database.withTransaction {
+                repeat(5000) { index ->
+                    dao.insert(HistoryEntity("$index", "测试主题 $index", "作者", "1",
+                        index.toLong(), index % 50, "A"))
+                }
+                dao.insert(HistoryEntity("other", "其他", "作者", "1", 6000, 0, "B"))
+            }
+            val reference = dao.all("A").first()
+            assertEquals(5000, reference.size)
+            assertEquals(reference.take(1), dao.latest("A").first())
+            assertEquals(reference.map { it.tid }.toSet(), dao.visitedTids("A").first().toSet())
+            // Diagnostic only. Alternate the order and avoid timing assertions on shared devices.
+            val full = mutableListOf<Long>()
+            val latest = mutableListOf<Long>()
+            val ids = mutableListOf<Long>()
+            repeat(12) { i ->
+                suspend fun measure(samples: MutableList<Long>, read: suspend () -> Unit) {
+                    val start = System.nanoTime()
+                    read()
+                    samples += (System.nanoTime() - start) / 1000
+                }
+                if (i % 2 == 0) measure(full) { dao.all("A").first() }
+                measure(latest) { dao.latest("A").first() }
+                measure(ids) { dao.visitedTids("A").first().toHashSet() }
+                if (i % 2 != 0) measure(full) { dao.all("A").first() }
+            }
+            android.util.Log.i("NgaHistoryQa", "5000 rows, us, full=$full latest=$latest ids=$ids")
+        }
+    }
+
+    @Test
+    fun confirmedFixtureReplyAdvancesToNewLastPageWithoutLosingTitle() = runBlocking {
+        val submitted = AtomicInteger(0)
+        withFixture({ url ->
+            check(url.host == "fixture.invalid")
+            if (url.encodedPath == "/post.php") {
+                submitted.incrementAndGet()
+                FixtureResponse("""{"data":{"0":0,"1":"回复成功"}}""", mediaType = "application/json; charset=utf-8")
+            } else {
+                val page = checkNotNull(url.queryParameter("page")?.toIntOrNull())
+                val count = if (submitted.get() == 0) 20 else 21
+                val subject = if (page == 1) "Original" else ""
+                val floor = if (page == 1) 0 else 20
+                FixtureResponse("""{"data":{"__ROWS":$count,"__R__ROWS_PAGE":20,"__T":{"subject":"$subject","fid":"12"},"__R":[{"tid":"900","pid":"$floor","lou":$floor,"fid":"12","content":"Fixture"}]}}""")
+            }
+        }) { repo, prefs, _ ->
+            val vm = onMain {
+                PostViewModel(repo, LoginHelper(prefs), prefs, SavedStateHandle(mapOf("tid" to "900")))
+            }
+            withTimeout(8_000) { vm.uiState.first { it is PostUiState.Success } }
+            onMain { vm.consumeTargetFloor(); vm.reply("Fixture"); vm.reply("Fixture") }
+            withTimeout(8_000) { vm.uiState.first { it is PostUiState.Success && it.page == 2 } }
+            assertEquals(1, submitted.get())
+            assertEquals("Original", vm.subject.value)
+            assertEquals(21, vm.totalRows.value)
+            assertEquals(20, vm.targetFloor.value)
+        }
+    }
+
+    @Test
+    fun retryAfterConfirmedReplyOnlyReadsTheTail() = runBlocking {
+        val submitted = AtomicInteger(0)
+        val offline = AtomicBoolean(false)
+        withFixture({ url ->
+            check(url.host == "fixture.invalid")
+            when {
+                url.encodedPath == "/post.php" -> {
+                    submitted.incrementAndGet()
+                    offline.set(true)
+                    FixtureResponse("""{"data":{"0":0,"1":"回复成功"}}""", mediaType = "application/json; charset=utf-8")
+                }
+                offline.get() -> FixtureResponse(SERVICE_ERROR, statusCode = 403)
+                else -> FixtureResponse(pagedPosts(checkNotNull(url.queryParameter("page")).toInt(), 20))
+            }
+        }) { repo, prefs, _ ->
+            val vm = onMain {
+                PostViewModel(repo, LoginHelper(prefs), prefs, SavedStateHandle(mapOf("tid" to "900")))
+            }
+            val original = withTimeout(8_000) { vm.uiState.first { it is PostUiState.Success } }
+            assertEquals("12", (original as PostUiState.Success).posts.first().fid)
+            onMain { vm.consumeTargetFloor(); vm.reply("Fixture") }
+            withTimeout(8_000) { vm.refreshError.first { it != null } }
+            assertEquals("回复已发送，暂时无法更新末页", vm.refreshError.value)
+            assertEquals(original, vm.uiState.value)
+            onMain {
+                vm.reply("Fixture") // A delayed second tap before the editor consumes the result.
+                vm.consumeReplyResult()
+                offline.set(false)
+                vm.retryRefresh()
+                vm.retryRefresh()
+            }
+            val tail = withTimeout(8_000) {
+                vm.uiState.first { it is PostUiState.Success && it.page == it.totalPages }
+            } as PostUiState.Success
+            assertEquals(1, submitted.get())
+            assertEquals(tail.posts.last().lou, vm.targetFloor.value)
+            assertNull(vm.refreshError.value)
+        }
+    }
+
+    @Test
+    fun failedReaderRefreshKeepsAppendedFloorsAndWaitsForManualRetry() = runBlocking {
+        val offline = AtomicBoolean(false)
+        val requests = CopyOnWriteArrayList<Int>()
+        withFixture({ url ->
+            val page = checkNotNull(url.queryParameter("page")?.toIntOrNull())
+            requests += page
+            if (offline.get()) FixtureResponse(SERVICE_ERROR, statusCode = 403)
+            else FixtureResponse(pagedPosts(page, 20))
+        }) { repo, prefs, db ->
+            val vm = onMain {
+                PostViewModel(repo, LoginHelper(prefs), prefs, SavedStateHandle(mapOf("tid" to "900")))
+            }
+            withTimeout(8_000) { vm.uiState.first { it is PostUiState.Success } }
+            onMain { vm.consumeTargetFloor(); vm.updateReadFloor(7); vm.loadMore() }
+            val twoPages = withTimeout(8_000) {
+                vm.uiState.first { it is PostUiState.Success && it.page == 2 }
+            } as PostUiState.Success
+            assertEquals(40, twoPages.posts.size)
+            withTimeout(5_000) {
+                while (db.responseCacheDao().get("__guest__", "posts:900:1:") == null) delay(10)
+            }
+            offline.set(true)
+            onMain { vm.refresh(); vm.refresh() }
+            withTimeout(8_000) { vm.refreshError.first { it != null } }
+            assertEquals(twoPages, vm.uiState.value)
+            assertEquals(listOf(1, 2, 1), requests.toList())
+            onMain { vm.loadMore() }
+            withTimeout(8_000) { vm.loadError.first { it != null } }
+            onMain { vm.loadMore(); vm.loadMore() }
+            offline.set(false)
+            onMain { vm.retryMore() }
+            val next = withTimeout(8_000) {
+                vm.uiState.first { it is PostUiState.Success && it.page == 3 }
+            } as PostUiState.Success
+            assertEquals((0..59).toList(), next.posts.map { it.lou })
+            assertEquals(listOf(1, 2, 1, 3, 3), requests.toList())
+        }
+    }
+
     @Test
     fun boardRefreshKeepsLoadedPagesAndReconcilesBoundaryOnNextLoad() = runBlocking {
         val phase = AtomicInteger(0)
@@ -132,6 +280,17 @@ class ReadingSearchDraftTest {
             phase.set(4)
             onMain { vm.setRecommendedOnly(true) }
             assertEquals(listOf("10", "11"), success { it.recommendedOnly && it.page == 1 }.threads.map { it.tid })
+
+            val beforeSort = requestedPages.size
+            onMain { vm.setSort(ThreadSort.POST_DATE) }
+            success { !it.recommendedOnly && it.page == 1 }
+            assertEquals(ThreadSort.POST_DATE, vm.sort.value)
+            assertEquals(listOf(1), requestedPages.drop(beforeSort))
+            onMain { vm.setRecommendedOnly(true) }
+            success { it.recommendedOnly }
+            onMain { vm.setSort(ThreadSort.POST_DATE) }
+            success { !it.recommendedOnly }
+            assertEquals(listOf(1, 1, 1), requestedPages.drop(beforeSort))
         }
     }
 
@@ -488,13 +647,17 @@ class ReadingSearchDraftTest {
                 } as DiscoverState.Ready
                 assertTrue(local.discussionLoading)
                 assertEquals("12", local.boards.single().fid)
+                val preview = withTimeout(5_000) {
+                    vm.state.first { it is DiscoverState.Ready && it.fromCache && it.discussionLoading }
+                } as DiscoverState.Ready
+                assertEquals(listOf("1", "2"), preview.discussions.map(ThreadItem::tid))
                 val history = withTimeout(8_000) { vm.history.first { it.isNotEmpty() } }
                 assertEquals("Recent history", history.single().title)
             } finally {
                 allowDirectoryRequest.countDown()
             }
             val cached = withTimeout(8_000) {
-                vm.state.first { it is DiscoverState.Ready && it.fromCache }
+                vm.state.first { it is DiscoverState.Ready && it.fromCache && !it.discussionLoading }
             } as DiscoverState.Ready
             assertEquals(listOf("1", "2"), cached.discussions.map(ThreadItem::tid))
             assertTrue(repo.getThreads("99").error.orEmpty().contains("403"))

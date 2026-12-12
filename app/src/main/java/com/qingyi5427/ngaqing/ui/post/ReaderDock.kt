@@ -134,7 +134,7 @@ internal fun ReaderDock(
         ) {
             FlowRow(
                 modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
-                maxItemsInEachRow = if (availableWidthDp < 310f || (largeText && availableWidthDp < 365f)) 2 else 4,
+                maxItemsInEachRow = if (availableWidthDp < 274f || (largeText && availableWidthDp < 315f)) 2 else 4,
                 horizontalArrangement = Arrangement.spacedBy(2.dp),
                 verticalArrangement = Arrangement.Center
             ) {

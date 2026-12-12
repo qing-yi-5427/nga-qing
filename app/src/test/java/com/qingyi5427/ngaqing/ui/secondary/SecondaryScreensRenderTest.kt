@@ -187,8 +187,6 @@ class SecondaryScreensRenderTest {
     @Test
     fun profileEntriesRemainVisibleWithLongNameInDarkTheme() {
         val model = mockk<RootViewModel>(relaxed = true) {
-            every { userName } returns MutableStateFlow("一位名字很长的论坛用户")
-            every { userId } returns MutableStateFlow("123456")
             every { accountDisplay } returns MutableStateFlow(
                 AccountDisplay("123456", "一位名字很长的论坛用户", "", 1L))
             every { profileLoad } returns MutableStateFlow(ProfileLoadState())
@@ -289,6 +287,8 @@ class SecondaryScreensRenderTest {
     @Test
     fun settingsAccountEntryAndLogoutDialogAreReachableByScrolling() {
         val model = mockk<SettingsViewModel>(relaxed = true) {
+            every { accountBusy } returns MutableStateFlow(false)
+            every { accountIssue } returns MutableStateFlow<String?>(null)
             every { themeMode } returns MutableStateFlow("light")
             every { ngaDomain } returns MutableStateFlow(NgaDomains.DEFAULT_HOST)
             every { blacklistUsers } returns MutableStateFlow<Set<String>>(emptySet())
@@ -394,6 +394,7 @@ class SecondaryScreensRenderTest {
         val ready = MutableStateFlow(false)
         val model = mockk<WebEditorViewModel>(relaxed = true) {
             every { cookiesReady } returns ready
+            every { syncFailed } returns MutableStateFlow(false)
             every { title } returns "高级编辑"
             every { url } returns "https://bbs.nga.cn/post.php"
         }
@@ -417,8 +418,6 @@ class SecondaryScreensRenderTest {
     @Config(qualifiers = "w840dp-h600dp")
     fun wideProfileRetainsIdentityAndEntries() {
         val model = mockk<RootViewModel>(relaxed = true) {
-            every { userName } returns MutableStateFlow("一位名字很长的论坛用户")
-            every { userId } returns MutableStateFlow("123456")
             every { accountDisplay } returns MutableStateFlow(
                 AccountDisplay("123456", "一位名字很长的论坛用户", "", 1L))
             every { profileLoad } returns MutableStateFlow(ProfileLoadState())
@@ -434,6 +433,7 @@ class SecondaryScreensRenderTest {
     fun editorStatusFitsAtDoubleFontScale() {
         val model = mockk<WebEditorViewModel>(relaxed = true) {
             every { cookiesReady } returns MutableStateFlow(false)
+            every { syncFailed } returns MutableStateFlow(false)
             every { title } returns "高级编辑"
             every { url } returns "https://bbs.nga.cn/post.php"
         }

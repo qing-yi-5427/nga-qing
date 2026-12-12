@@ -1,6 +1,8 @@
 package com.qingyi5427.ngaqing.ui.community
 
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.ui.semantics.Role
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -18,8 +20,10 @@ import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Refresh
@@ -59,6 +63,9 @@ fun CommunityScreen(nav: NavHostController, viewModel: CommunityViewModel = hilt
     val state by viewModel.state.collectAsStateWithLifecycle()
     val watched by viewModel.watched.collectAsStateWithLifecycle()
     val detail by viewModel.detail.collectAsStateWithLifecycle()
+    val notificationsState = rememberLazyListState()
+    val messagesState = rememberLazyListState()
+    val watchedState = rememberLazyListState()
     detail?.let { MessageDetailDialog(it, viewModel::closeMessage, viewModel::loadMessagePage) }
     SwipeBackContainer(onBack = { nav.popBackStack() }) {
         Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)
@@ -73,7 +80,12 @@ fun CommunityScreen(nav: NavHostController, viewModel: CommunityViewModel = hilt
                 },
                 actions = {
                     if (tab != CommunityTab.WATCHING) {
-                        IconButton(onClick = viewModel::refresh) {
+                        if ((state as? CommunityState.Content)?.refreshing == true) {
+                            Box(Modifier.heightIn(min = 48.dp).padding(horizontal = 12.dp),
+                                contentAlignment = Alignment.Center) {
+                                CircularProgressIndicator(modifier = Modifier.size(24.dp), strokeWidth = 2.dp)
+                            }
+                        } else IconButton(onClick = viewModel::refresh, enabled = state !is CommunityState.Loading) {
                             Icon(Icons.Filled.Refresh, contentDescription = "刷新")
                         }
                     }
@@ -92,7 +104,7 @@ fun CommunityScreen(nav: NavHostController, viewModel: CommunityViewModel = hilt
                     CommunityTab.MESSAGES to "私信",
                     CommunityTab.WATCHING to "关注"
                 ).forEach { (value, label) ->
-                    Column(Modifier.weight(1f).clickable { viewModel.select(value) }
+                    Column(Modifier.weight(1f).selectable(selected = tab == value, role = Role.Tab) { viewModel.select(value) }
                         .heightIn(min = 52.dp), horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.Bottom) {
                         Text(label, style = MaterialTheme.typography.bodyMedium,
@@ -111,6 +123,7 @@ fun CommunityScreen(nav: NavHostController, viewModel: CommunityViewModel = hilt
                 if (watched.isEmpty()) EmptyCommunity("还没有关注主题")
                 else LazyColumn(
                     Modifier.fillMaxSize(),
+                    state = watchedState,
                     contentPadding = androidx.compose.foundation.layout.PaddingValues(
                         start = 24.dp, end = 24.dp, top = 8.dp, bottom = 24.dp)
                 ) {
@@ -148,9 +161,15 @@ fun CommunityScreen(nav: NavHostController, viewModel: CommunityViewModel = hilt
                 }
                 is CommunityState.Error -> EmptyCommunity(current.message, viewModel::refresh)
                 is CommunityState.Content -> {
+                    if (current.refreshFailed) {
+                        TextButton(onClick = viewModel::refresh, modifier = Modifier.fillMaxWidth()) {
+                            Text("刷新失败，已保留原列表 · 重试")
+                        }
+                    }
                     if (current.items.isEmpty()) EmptyCommunity(if (tab == CommunityTab.MESSAGES) "暂无私信" else "暂无提醒")
                     else LazyColumn(
                         Modifier.fillMaxSize(),
+                        state = if (tab == CommunityTab.NOTIFICATIONS) notificationsState else messagesState,
                         contentPadding = androidx.compose.foundation.layout.PaddingValues(
                             start = 24.dp, end = 24.dp, top = 8.dp, bottom = 24.dp)
                     ) {
@@ -201,7 +220,7 @@ private fun MessageDetailDialog(detail: MessageDetail, onClose: () -> Unit, onLo
         text = {
             LazyColumn(Modifier.fillMaxWidth().heightIn(max = 420.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                items(detail.items, key = { it.id }) { message ->
+                items(detail.items, key = { "message:${it.id}" }) { message ->
                     Column {
                         val metadata = listOfNotNull(message.actor.takeIf { it.isNotBlank() },
                             message.createdAt.takeIf { it > 0 }?.let(::formatRelative))

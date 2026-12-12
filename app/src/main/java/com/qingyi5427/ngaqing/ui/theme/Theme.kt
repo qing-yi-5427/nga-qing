@@ -62,7 +62,7 @@ private val NgaShapes = Shapes(
 )
 
 private val NeutralLight = lightColorScheme(
-    primary = Color(0xFF087EFF), onPrimary = Color.White,
+    primary = Color(0xFF0664CB), onPrimary = Color.White,
     primaryContainer = Color(0xFFEAF3FF), onPrimaryContainer = Color(0xFF0759AF),
     secondary = Color(0xFF48636F), onSecondary = Color.White,
     secondaryContainer = Color(0xFFEDF2F1), onSecondaryContainer = Color(0xFF2A424B),
@@ -70,10 +70,10 @@ private val NeutralLight = lightColorScheme(
     tertiaryContainer = Color(0xFFE7F0F4), onTertiaryContainer = Color(0xFF244E65),
     background = Color(0xFFF8F9FB), onBackground = Color(0xFF20232A),
     surface = Color(0xFFFFFFFF), onSurface = Color(0xFF20232A),
-    surfaceTint = Color(0xFF087EFF),
+    surfaceTint = Color(0xFF0664CB),
     surfaceBright = Color(0xFFFFFFFF), surfaceDim = Color(0xFFF1F3F6),
-    surfaceVariant = Color(0xFFF1F3F6), onSurfaceVariant = Color(0xFF737B88),
-    outline = Color(0xFFA1A7B1), outlineVariant = Color(0xFFE9EBF0),
+    surfaceVariant = Color(0xFFF1F3F6), onSurfaceVariant = Color(0xFF545F70),
+    outline = Color(0xFF646F80), outlineVariant = Color(0xFFE1E5EC),
     surfaceContainerLowest = Color(0xFFFFFFFF),
     surfaceContainerLow = Color(0xFFF8F9FB),
     surfaceContainer = Color(0xFFF4F5F8),
@@ -98,7 +98,7 @@ private val NeutralDark = darkColorScheme(
     surfaceTint = Color(0xFF64A7FF),
     surfaceBright = Color(0xFF30333B), surfaceDim = Color(0xFF0E1014),
     surfaceVariant = Color(0xFF272A31), onSurfaceVariant = Color(0xFFA6ACB6),
-    outline = Color(0xFF7C8390), outlineVariant = Color(0xFF30333B),
+    outline = Color(0xFF929CAC), outlineVariant = Color(0xFF343944),
     surfaceContainerLowest = Color(0xFF0E1014),
     surfaceContainerLow = Color(0xFF14161B),
     surfaceContainer = Color(0xFF191B20),
